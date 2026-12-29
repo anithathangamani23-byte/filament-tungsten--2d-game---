@@ -10,28 +10,37 @@
   const CONFIG = {
     virtualWidth: 1280,
     virtualHeight: 720,
+    floorY: 636,
     fixedStep: 1 / 60, // 60 Hz fixed update step for consistent simulation
     maxDelta: 0.05, // Clamp large frame gaps (e.g., tab switch or lag spike)
     maxSubSteps: 5, // Prevent spiral of death on very slow frames
     loadingDuration: 2.2, // seconds
-    tubeCount: 6,
-    particleCount: 42,
+    particleCount: 54,
+    steamCount: 28,
     colors: {
-      bgInner: "#141d27",
-      bgMid: "#0c1219",
-      bgOuter: "#05080b",
-      gridLine: "rgba(92, 224, 245, 0.06)",
-      gridAccent: "rgba(92, 224, 245, 0.14)",
-      brassDark: "#4d3618",
-      brassMid: "#a67d39",
-      brassBright: "#e8c57a",
-      steelDark: "#1c252f",
+      // Futuristic industrial gunmetal, steel, brass, tungsten & cyan palette
+      bgInner: "#16202b",
+      bgMid: "#0c131a",
+      bgOuter: "#05080c",
+      wallDark: "#0c1218",
+      wallMid: "#131c25",
+      wallLight: "#1d2936",
+      gridLine: "rgba(82, 220, 242, 0.045)",
+      gridAccent: "rgba(82, 220, 242, 0.16)",
+      steelShadow: "#141c24",
+      steelDark: "#1f2a35",
       steelMid: "#394857",
-      steelLight: "#6d8194",
+      steelLight: "#6f8396",
+      steelHighlight: "#a6bacb",
+      brassDark: "#4e3516",
+      brassMid: "#a67b36",
+      brassBright: "#e8c47a",
+      copper: "#c26d35",
+      hazard: "#d9922b",
       tungstenHot: "#fff8de",
       tungstenGold: "#ffbe48",
       tungstenAmber: "#e96a1c",
-      cyan: "#5ce0f5",
+      cyan: "#52dcf2",
     },
   };
 
@@ -62,7 +71,12 @@
     offsetX: 0,
     offsetY: 0,
     capstanAngle: 0,
+    platforms: [],
+    pipes: [],
+    lamps: [],
+    gauges: [],
     tubes: [],
+    steam: [],
     particles: [],
   };
 
@@ -143,29 +157,94 @@
   }
 
   /* ------------------------------------------------------------------------
-   * Scene Initialization Helpers
+   * Scene Initialization Helpers (Platformer Environment Layout)
    * --------------------------------------------------------------------- */
-  function createVacuumTubes() {
-    const tubes = [];
-    const count = CONFIG.tubeCount;
-    const startX = 160;
-    const endX = CONFIG.virtualWidth - 160;
-    const spacing = (endX - startX) / (count - 1);
+  function createPlatforms() {
+    // Reusable platform definitions suitable for future 2D platformer collisions
+    return [
+      { x: 0, y: CONFIG.floorY, w: CONFIG.virtualWidth, h: 84, type: "floor", support: "none" },
+      { x: 68, y: 508, w: 256, h: 24, type: "catwalk", support: "struts" },
+      { x: 956, y: 508, w: 256, h: 24, type: "catwalk", support: "struts" },
+      { x: 238, y: 392, w: 212, h: 22, type: "suspended", support: "cables" },
+      { x: 830, y: 392, w: 212, h: 22, type: "suspended", support: "cables" },
+      { x: 486, y: 336, w: 308, h: 26, type: "bridge", support: "pillars" },
+      { x: 56, y: 264, w: 184, h: 20, type: "ledge", support: "brackets" },
+      { x: 1040, y: 264, w: 184, h: 20, type: "ledge", support: "brackets" },
+    ];
+  }
 
-    for (let i = 0; i < count; i++) {
-      // Gently arch the tubes around the central capstan
-      const norm = (i / (count - 1)) * 2 - 1;
-      const height = 165 - Math.abs(norm) * 28;
-      tubes.push({
-        x: startX + i * spacing,
-        baseY: 545,
-        width: 48,
-        height,
-        phase: i * 0.9,
-        baseIntensity: 0.72 + (1 - Math.abs(norm)) * 0.22,
+  function createPipes() {
+    return [
+      // Upper overhead manifold
+      { x1: 0, y1: 68, x2: 1280, y2: 68, diameter: 20, color: "steel", flangeStep: 180 },
+      { x1: 0, y1: 98, x2: 1280, y2: 98, diameter: 11, color: "brass", flangeStep: 240 },
+      // Vertical supply conduits flanking the central bay
+      { x1: 420, y1: 68, x2: 420, y2: CONFIG.floorY, diameter: 18, color: "steel", flangeStep: 115 },
+      { x1: 860, y1: 68, x2: 860, y2: CONFIG.floorY, diameter: 18, color: "steel", flangeStep: 115 },
+      // Copper secondary feed lines
+      { x1: 112, y1: 68, x2: 112, y2: CONFIG.floorY, diameter: 14, color: "copper", flangeStep: 130 },
+      { x1: 1168, y1: 68, x2: 1168, y2: CONFIG.floorY, diameter: 14, color: "copper", flangeStep: 130 },
+      // Lower horizontal steam headers
+      { x1: 0, y1: 582, x2: 1280, y2: 582, diameter: 16, color: "steel", flangeStep: 160 },
+      { x1: 112, y1: 454, x2: 420, y2: 454, diameter: 12, color: "brass", flangeStep: 110 },
+      { x1: 860, y1: 454, x2: 1168, y2: 454, diameter: 12, color: "brass", flangeStep: 110 },
+    ];
+  }
+
+  function createLamps() {
+    return [
+      { x: 250, y: 128, cordTop: 0, coneWidth: 260, coneHeight: 420, phase: 0.4 },
+      { x: 640, y: 92, cordTop: 0, coneWidth: 390, coneHeight: 490, phase: 1.8 },
+      { x: 1030, y: 128, cordTop: 0, coneWidth: 260, coneHeight: 420, phase: 3.1 },
+    ];
+  }
+
+  function createGauges() {
+    return [
+      { x: 170, y: 192, r: 22, phase: 0.3 },
+      { x: 1110, y: 192, r: 22, phase: 2.1 },
+      { x: 420, y: 492, r: 17, phase: 1.2 },
+      { x: 860, y: 492, r: 17, phase: 3.6 },
+    ];
+  }
+
+  function createVacuumTubes() {
+    // Grounded vacuum tube banks in open bays + compact under-catwalk + upper ledge tubes
+    return [
+      { x: 162, baseY: CONFIG.floorY, width: 32, height: 78, phase: 0.1, baseIntensity: 0.8 },
+      { x: 356, baseY: CONFIG.floorY, width: 42, height: 128, phase: 1.0, baseIntensity: 0.94 },
+      { x: 562, baseY: CONFIG.floorY, width: 36, height: 96, phase: 1.9, baseIntensity: 0.8 },
+      { x: 718, baseY: CONFIG.floorY, width: 36, height: 96, phase: 2.7, baseIntensity: 0.8 },
+      { x: 924, baseY: CONFIG.floorY, width: 42, height: 128, phase: 3.4, baseIntensity: 0.94 },
+      { x: 1118, baseY: CONFIG.floorY, width: 32, height: 78, phase: 4.1, baseIntensity: 0.8 },
+      { x: 148, baseY: 264, width: 30, height: 78, phase: 0.7, baseIntensity: 0.85 },
+      { x: 1132, baseY: 264, width: 30, height: 78, phase: 2.4, baseIntensity: 0.85 },
+    ];
+  }
+
+  function createSteamPlumes() {
+    const vents = [
+      { x: 112, y: 454 },
+      { x: 420, y: 582 },
+      { x: 860, y: 582 },
+      { x: 1168, y: 454 },
+    ];
+    const plumes = [];
+    for (let i = 0; i < CONFIG.steamCount; i++) {
+      const vent = vents[i % vents.length];
+      plumes.push({
+        ventX: vent.x,
+        ventY: vent.y,
+        x: vent.x + (Math.random() - 0.5) * 14,
+        y: vent.y - Math.random() * 95,
+        vx: (Math.random() - 0.5) * 16,
+        vy: -18 - Math.random() * 24,
+        radius: 10 + Math.random() * 18,
+        life: Math.random(),
+        speed: 0.22 + Math.random() * 0.22,
       });
     }
-    return tubes;
+    return plumes;
   }
 
   function createLabParticles() {
@@ -173,19 +252,24 @@
     for (let i = 0; i < CONFIG.particleCount; i++) {
       particles.push({
         x: Math.random() * CONFIG.virtualWidth,
-        y: Math.random() * CONFIG.virtualHeight,
+        y: Math.random() * (CONFIG.floorY - 12),
         vx: (Math.random() - 0.5) * 14,
-        vy: -6 - Math.random() * 14,
-        radius: 1.1 + Math.random() * 2.2,
-        alpha: 0.2 + Math.random() * 0.5,
-        isWarm: Math.random() > 0.28,
+        vy: -5 - Math.random() * 12,
+        radius: 1.0 + Math.random() * 2.2,
+        alpha: 0.18 + Math.random() * 0.52,
+        isWarm: Math.random() > 0.25,
       });
     }
     return particles;
   }
 
   function initLaboratoryElements() {
+    state.platforms = createPlatforms();
+    state.pipes = createPipes();
+    state.lamps = createLamps();
+    state.gauges = createGauges();
     state.tubes = createVacuumTubes();
+    state.steam = createSteamPlumes();
     state.particles = createLabParticles();
   }
 
@@ -235,11 +319,27 @@
       p.y += p.vy * dt;
 
       if (p.y < -10) {
-        p.y = CONFIG.virtualHeight + 10;
+        p.y = CONFIG.floorY - 8;
         p.x = Math.random() * CONFIG.virtualWidth;
       }
       if (p.x < -10) p.x = CONFIG.virtualWidth + 10;
       if (p.x > CONFIG.virtualWidth + 10) p.x = -10;
+    }
+  }
+
+  function updateSteam(dt) {
+    for (const s of state.steam) {
+      s.life += s.speed * dt;
+      if (s.life >= 1) {
+        s.life = 0;
+        s.x = s.ventX + (Math.random() - 0.5) * 10;
+        s.y = s.ventY;
+        s.vx = (Math.random() - 0.5) * 16;
+        s.vy = -18 - Math.random() * 22;
+      } else {
+        s.x += s.vx * dt;
+        s.y += s.vy * dt;
+      }
     }
   }
 
@@ -249,6 +349,7 @@
     state.time += dt;
     state.capstanAngle += dt * (state.mode === "standby" ? 0.55 : 0.32);
     updateLoadingProgress(dt);
+    updateSteam(dt);
     updateParticles(dt);
   }
 
@@ -271,43 +372,308 @@
     ctx.fillRect(0, 0, state.viewWidth, state.viewHeight);
   }
 
-  function drawLabGrid(ctx) {
+  function drawIndustrialWall(ctx) {
     const w = CONFIG.virtualWidth;
-    const h = CONFIG.virtualHeight;
-    const step = 64;
+    const h = CONFIG.floorY;
 
     ctx.save();
+
+    // Base recessed metallic chamber wall
+    const wallGrad = ctx.createLinearGradient(0, 0, 0, h);
+    wallGrad.addColorStop(0, "#0a1016");
+    wallGrad.addColorStop(0.5, "#111a23");
+    wallGrad.addColorStop(1, "#0b1117");
+    ctx.fillStyle = wallGrad;
+    ctx.fillRect(0, 0, w, h);
+
+    // Structural bay panels in background
+    const bayWidth = 213.33;
+    for (let i = 0; i < 6; i++) {
+      const bx = i * bayWidth;
+      ctx.fillStyle = i % 2 === 0 ? "rgba(24, 34, 45, 0.38)" : "rgba(15, 23, 31, 0.35)";
+      ctx.fillRect(bx + 16, 48, bayWidth - 32, h - 70);
+      ctx.strokeStyle = "rgba(82, 220, 242, 0.06)";
+      ctx.lineWidth = 1;
+      ctx.strokeRect(bx + 16, 48, bayWidth - 32, h - 70);
+
+      // Horizontal structural rib line per bay
+      ctx.strokeStyle = "rgba(120, 145, 168, 0.08)";
+      ctx.beginPath();
+      ctx.moveTo(bx + 20, 286);
+      ctx.lineTo(bx + bayWidth - 20, 286);
+      ctx.stroke();
+
+      // Subtle glowing wall louver vents near the lower wall
+      ctx.fillStyle = "rgba(255, 174, 62, 0.05)";
+      for (let v = 0; v < 3; v++) {
+        ctx.fillRect(bx + 42, h - 98 + v * 12, bayWidth - 84, 5);
+      }
+    }
+
+    // Subtle schematic grid overlay
     ctx.strokeStyle = CONFIG.colors.gridLine;
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (let x = step; x < w; x += step) {
+    for (let x = 64; x < w; x += 64) {
       ctx.moveTo(x, 0);
       ctx.lineTo(x, h);
     }
-    for (let y = step; y < h; y += step) {
+    for (let y = 64; y < h; y += 64) {
       ctx.moveTo(0, y);
       ctx.lineTo(w, y);
     }
     ctx.stroke();
 
-    // Laboratory bench horizon line
-    const horizonY = 548;
-    const benchGrad = ctx.createLinearGradient(0, horizonY, 0, h);
-    benchGrad.addColorStop(0, "rgba(25, 36, 48, 0.88)");
-    benchGrad.addColorStop(1, "rgba(7, 10, 14, 0.96)");
-    ctx.fillStyle = benchGrad;
-    ctx.fillRect(0, horizonY, w, h - horizonY);
+    // Heavy vertical steel I-beam columns framing the lab bays
+    const columns = [0, 310, 970, w - 26];
+    for (const cx of columns) {
+      const colGrad = ctx.createLinearGradient(cx, 0, cx + 26, 0);
+      colGrad.addColorStop(0, "#121a22");
+      colGrad.addColorStop(0.35, "#2b3947");
+      colGrad.addColorStop(0.7, "#1a2530");
+      colGrad.addColorStop(1, "#0d1319");
+      ctx.fillStyle = colGrad;
+      ctx.fillRect(cx, 0, 26, h);
 
-    ctx.strokeStyle = CONFIG.colors.gridAccent;
+      // Subtle rivet dots along steel column
+      ctx.fillStyle = "rgba(166, 186, 203, 0.25)";
+      for (let ry = 42; ry < h - 20; ry += 72) {
+        ctx.beginPath();
+        ctx.arc(cx + 6, ry, 2, 0, Math.PI * 2);
+        ctx.arc(cx + 20, ry, 2, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Distant cyan laboratory diagnostic wall screens centered between bridge pillars
+    drawWallMonitor(ctx, 550, 444, 82, 48, 0);
+    drawWallMonitor(ctx, 648, 444, 82, 48, 1.8);
+
+    // Subtle overhead steel ceiling gantry beam
+    const gantryGrad = ctx.createLinearGradient(0, 0, 0, 36);
+    gantryGrad.addColorStop(0, "#24303c");
+    gantryGrad.addColorStop(1, "#10171e");
+    ctx.fillStyle = gantryGrad;
+    ctx.fillRect(0, 0, w, 34);
+    ctx.strokeStyle = "rgba(232, 196, 122, 0.2)";
     ctx.lineWidth = 1.5;
     ctx.beginPath();
-    ctx.moveTo(48, horizonY);
-    ctx.lineTo(w - 48, horizonY);
+    ctx.moveTo(0, 34);
+    ctx.lineTo(w, 34);
     ctx.stroke();
 
-    // Subtle corner calibration brackets
-    drawCornerBrackets(ctx, 36, 36, w - 72, h - 72, 26);
+    // Subtle outer viewport calibration brackets
+    drawCornerBrackets(ctx, 20, 44, w - 40, CONFIG.virtualHeight - 60, 22);
     ctx.restore();
+  }
+
+  function drawWallMonitor(ctx, x, y, w, h, phase) {
+    ctx.save();
+    ctx.fillStyle = "#0b141a";
+    ctx.fillRect(x, y, w, h);
+    ctx.strokeStyle = "rgba(82, 220, 242, 0.28)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(x, y, w, h);
+
+    // Animated sine waveform readout
+    ctx.strokeStyle = "rgba(82, 220, 242, 0.55)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    for (let i = 0; i <= 20; i++) {
+      const px = x + 6 + (i / 20) * (w - 12);
+      const py = y + h * 0.52 + Math.sin(state.time * 2.4 + phase + i * 0.48) * 11;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.stroke();
+
+    // Tiny amber status bar
+    ctx.fillStyle = "rgba(255, 190, 72, 0.5)";
+    ctx.fillRect(x + 6, y + 6, 22, 3);
+    ctx.restore();
+  }
+
+  function drawPipeSegment(ctx, pipe) {
+    const isHorizontal = Math.abs(pipe.y2 - pipe.y1) < 1;
+    const d = pipe.diameter;
+    const half = d * 0.5;
+
+    ctx.save();
+    const grad = isHorizontal
+      ? ctx.createLinearGradient(0, pipe.y1 - half, 0, pipe.y1 + half)
+      : ctx.createLinearGradient(pipe.x1 - half, 0, pipe.x1 + half, 0);
+
+    if (pipe.color === "brass") {
+      grad.addColorStop(0, "#5c401a");
+      grad.addColorStop(0.32, "#d8af60");
+      grad.addColorStop(0.65, "#926828");
+      grad.addColorStop(1, "#3b280e");
+    } else if (pipe.color === "copper") {
+      grad.addColorStop(0, "#4f2511");
+      grad.addColorStop(0.34, "#cf7b43");
+      grad.addColorStop(0.68, "#8c481f");
+      grad.addColorStop(1, "#36180a");
+    } else {
+      grad.addColorStop(0, "#151e27");
+      grad.addColorStop(0.32, "#516578");
+      grad.addColorStop(0.68, "#293542");
+      grad.addColorStop(1, "#10171e");
+    }
+
+    ctx.fillStyle = grad;
+    if (isHorizontal) {
+      ctx.fillRect(pipe.x1, pipe.y1 - half, pipe.x2 - pipe.x1, d);
+    } else {
+      ctx.fillRect(pipe.x1 - half, pipe.y1, d, pipe.y2 - pipe.y1);
+    }
+
+    // Bolted flanges along the pipe
+    const flangeColor = pipe.color === "steel" ? "#465868" : "#c79b52";
+    const step = pipe.flangeStep || 140;
+    ctx.fillStyle = flangeColor;
+    ctx.strokeStyle = "rgba(8, 12, 16, 0.7)";
+    ctx.lineWidth = 1;
+
+    if (isHorizontal) {
+      for (let fx = pipe.x1 + step * 0.5; fx < pipe.x2 - 20; fx += step) {
+        ctx.fillRect(fx - 4, pipe.y1 - half - 4, 8, d + 8);
+        ctx.strokeRect(fx - 4, pipe.y1 - half - 4, 8, d + 8);
+      }
+    } else {
+      for (let fy = pipe.y1 + step * 0.5; fy < pipe.y2 - 20; fy += step) {
+        ctx.fillRect(pipe.x1 - half - 4, fy - 4, d + 8, 8);
+        ctx.strokeRect(pipe.x1 - half - 4, fy - 4, d + 8, 8);
+      }
+    }
+    ctx.restore();
+  }
+
+  function drawBackgroundPipes(ctx) {
+    for (const pipe of state.pipes) {
+      drawPipeSegment(ctx, pipe);
+    }
+
+    // Small decorative valve wheels on lower junctions
+    drawValveWheel(ctx, 420, 582, 12);
+    drawValveWheel(ctx, 860, 582, 12);
+    drawValveWheel(ctx, 112, 454, 10);
+    drawValveWheel(ctx, 1168, 454, 10);
+  }
+
+  function drawValveWheel(ctx, x, y, r) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.strokeStyle = "#b8442a";
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.8;
+    ctx.beginPath();
+    ctx.moveTo(-r, 0);
+    ctx.lineTo(r, 0);
+    ctx.moveTo(0, -r);
+    ctx.lineTo(0, r);
+    ctx.stroke();
+
+    ctx.fillStyle = "#e3bc74";
+    ctx.beginPath();
+    ctx.arc(0, 0, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPowerCables(ctx) {
+    ctx.save();
+    ctx.strokeStyle = "#161f28";
+    ctx.lineWidth = 4;
+    ctx.lineCap = "round";
+
+    const cables = [
+      [112, 68, 320, 178, 560, 180],
+      [1168, 68, 960, 178, 720, 180],
+      [420, 152, 490, 224, 575, 210],
+      [860, 152, 790, 224, 705, 210],
+    ];
+    for (const [x1, y1, cx, cy, x2, y2] of cables) {
+      ctx.beginPath();
+      ctx.moveTo(x1, y1);
+      ctx.quadraticCurveTo(cx, cy, x2, y2);
+      ctx.stroke();
+
+      ctx.strokeStyle = "rgba(255, 190, 72, 0.22)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+      ctx.strokeStyle = "#161f28";
+      ctx.lineWidth = 4;
+    }
+    ctx.restore();
+  }
+
+  function drawPressureGauge(ctx, gauge) {
+    const { x, y, r, phase } = gauge;
+    ctx.save();
+    ctx.translate(x, y);
+
+    // Outer brass bezel
+    ctx.beginPath();
+    ctx.arc(0, 0, r + 3, 0, Math.PI * 2);
+    ctx.fillStyle = CONFIG.colors.brassMid;
+    ctx.fill();
+
+    // Dark dial face
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.fillStyle = "#121a21";
+    ctx.fill();
+
+    // Dial arc ticks
+    ctx.strokeStyle = "rgba(245, 237, 224, 0.45)";
+    ctx.lineWidth = 1.4;
+    ctx.beginPath();
+    ctx.arc(0, 0, r - 4, Math.PI * 0.78, Math.PI * 2.22);
+    ctx.stroke();
+
+    // Slowly oscillating pressure needle
+    const angle = Math.PI * 1.38 + Math.sin(state.time * 1.15 + phase) * 0.55;
+    ctx.strokeStyle = "#ffbe48";
+    ctx.lineWidth = 2;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(Math.cos(angle) * (r - 6), Math.sin(angle) * (r - 6));
+    ctx.stroke();
+
+    ctx.fillStyle = "#fff4cf";
+    ctx.beginPath();
+    ctx.arc(0, 0, 2.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawWallCapacitors(ctx) {
+    const warm = state.mode === "loading" ? 0.3 + state.loadProgress * 0.7 : 1;
+    const banks = [
+      { x: 48, y: 344, w: 34, h: 120 },
+      { x: 1198, y: 344, w: 34, h: 120 },
+    ];
+    for (const b of banks) {
+      ctx.save();
+      ctx.fillStyle = "#1e2934";
+      ctx.fillRect(b.x, b.y, b.w, b.h);
+      ctx.strokeStyle = "rgba(232, 196, 122, 0.35)";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(b.x, b.y, b.w, b.h);
+
+      // Glowing tungsten indicator bars inside capacitor housing
+      for (let i = 0; i < 4; i++) {
+        const pulse = 0.7 + 0.3 * Math.sin(state.time * 3 + i * 0.8);
+        ctx.fillStyle = `rgba(255, 190, 72, ${0.72 * pulse * warm})`;
+        ctx.fillRect(b.x + 7, b.y + 16 + i * 24, b.w - 14, 10);
+      }
+      ctx.restore();
+    }
   }
 
   function drawCornerBrackets(ctx, x, y, w, h, len) {
@@ -432,21 +798,30 @@
 
   function drawCapstanUnit(ctx) {
     const cx = CONFIG.virtualWidth * 0.5;
-    const cy = 285;
+    const cy = 224;
     const warmFactor = state.mode === "loading" ? 0.35 + state.loadProgress * 0.65 : 1;
 
     ctx.save();
     ctx.translate(cx, cy);
 
+    // Structural mounting ring seated behind the capstan wheel
+    ctx.fillStyle = "#161f28";
+    ctx.beginPath();
+    ctx.arc(0, 0, 96, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(111, 131, 150, 0.35)";
+    ctx.lineWidth = 3;
+    ctx.stroke();
+
     // Soft central incandescent glow pool
     ctx.globalCompositeOperation = "lighter";
-    const glowGrad = ctx.createRadialGradient(0, 0, 12, 0, 0, 210);
-    glowGrad.addColorStop(0, `rgba(255, 200, 88, ${0.26 * warmFactor})`);
-    glowGrad.addColorStop(0.5, `rgba(233, 106, 28, ${0.09 * warmFactor})`);
+    const glowGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, 215);
+    glowGrad.addColorStop(0, `rgba(255, 198, 86, ${0.32 * warmFactor})`);
+    glowGrad.addColorStop(0.5, `rgba(233, 106, 28, ${0.1 * warmFactor})`);
     glowGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = glowGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, 210, 0, Math.PI * 2);
+    ctx.arc(0, 0, 215, 0, Math.PI * 2);
     ctx.fill();
     ctx.globalCompositeOperation = "source-over";
 
@@ -454,17 +829,17 @@
     ctx.save();
     ctx.rotate(-state.capstanAngle * 0.45);
     ctx.setLineDash([12, 16]);
-    ctx.strokeStyle = "rgba(92, 224, 245, 0.28)";
+    ctx.strokeStyle = "rgba(82, 220, 242, 0.3)";
     ctx.lineWidth = 1.6;
     ctx.beginPath();
-    ctx.arc(0, 0, 118, 0, Math.PI * 2);
+    ctx.arc(0, 0, 114, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
 
     // Rotating brass capstan wheel
     ctx.save();
     ctx.rotate(state.capstanAngle);
-    const outerR = 82;
+    const outerR = 78;
 
     const rimGrad = ctx.createLinearGradient(-outerR, -outerR, outerR, outerR);
     rimGrad.addColorStop(0, CONFIG.colors.brassBright);
@@ -482,28 +857,287 @@
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * 26, Math.sin(a) * 26);
+      ctx.moveTo(Math.cos(a) * 24, Math.sin(a) * 24);
       ctx.lineTo(Math.cos(a) * (outerR - 6), Math.sin(a) * (outerR - 6));
       ctx.stroke();
     }
     ctx.restore();
 
     // Inner tungsten core ring
-    ctx.strokeStyle = `rgba(255, 228, 152, ${0.88 * warmFactor})`;
+    ctx.strokeStyle = `rgba(255, 228, 152, ${0.9 * warmFactor})`;
     ctx.lineWidth = 4;
     ctx.beginPath();
-    ctx.arc(0, 0, 26 + Math.sin(state.time * 3) * 1.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, 24 + Math.sin(state.time * 3) * 1.5, 0, Math.PI * 2);
     ctx.stroke();
 
-    const coreGrad = ctx.createRadialGradient(-3, -3, 2, 0, 0, 18);
+    const coreGrad = ctx.createRadialGradient(-3, -3, 2, 0, 0, 17);
     coreGrad.addColorStop(0, CONFIG.colors.tungstenHot);
     coreGrad.addColorStop(0.55, CONFIG.colors.tungstenGold);
     coreGrad.addColorStop(1, "rgba(233, 106, 28, 0.2)");
     ctx.fillStyle = coreGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, 18, 0, Math.PI * 2);
+    ctx.arc(0, 0, 17, 0, Math.PI * 2);
     ctx.fill();
 
+    ctx.restore();
+  }
+
+  function drawHangingLamps(ctx) {
+    const warm = state.mode === "loading" ? 0.3 + state.loadProgress * 0.7 : 1;
+
+    for (const lamp of state.lamps) {
+      const sway = Math.sin(state.time * 0.8 + lamp.phase) * 2.5;
+      const lx = lamp.x + sway;
+      const ly = lamp.y;
+
+      ctx.save();
+
+      // Volumetric downward tungsten light cone
+      ctx.globalCompositeOperation = "lighter";
+      const coneGrad = ctx.createLinearGradient(lx, ly + 8, lx, ly + lamp.coneHeight);
+      coneGrad.addColorStop(0, `rgba(255, 210, 118, ${0.2 * warm})`);
+      coneGrad.addColorStop(0.42, `rgba(235, 134, 42, ${0.07 * warm})`);
+      coneGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+      ctx.fillStyle = coneGrad;
+      ctx.beginPath();
+      ctx.moveTo(lx - 18, ly + 8);
+      ctx.lineTo(lx + 18, ly + 8);
+      ctx.lineTo(lx + lamp.coneWidth * 0.5, ly + lamp.coneHeight);
+      ctx.lineTo(lx - lamp.coneWidth * 0.5, ly + lamp.coneHeight);
+      ctx.closePath();
+      ctx.fill();
+      ctx.globalCompositeOperation = "source-over";
+
+      // Suspension cord
+      ctx.strokeStyle = "#2b3744";
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(lamp.x, lamp.cordTop);
+      ctx.lineTo(lx, ly - 10);
+      ctx.stroke();
+
+      // Brass/steel industrial lamp shade
+      ctx.fillStyle = "#263340";
+      ctx.beginPath();
+      ctx.moveTo(lx - 10, ly - 10);
+      ctx.lineTo(lx + 10, ly - 10);
+      ctx.lineTo(lx + 24, ly + 8);
+      ctx.lineTo(lx - 24, ly + 8);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = CONFIG.colors.brassMid;
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      // Glowing tungsten filament bulb beneath shade
+      ctx.fillStyle = `rgba(255, 244, 200, ${0.95 * warm})`;
+      ctx.beginPath();
+      ctx.arc(lx, ly + 9, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.restore();
+    }
+  }
+
+  function drawPlatformSupports(ctx, p) {
+    ctx.save();
+    if (p.support === "struts") {
+      ctx.strokeStyle = "#2e3d4c";
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.moveTo(p.x + 36, p.y + p.h);
+      ctx.lineTo(p.x + 36, CONFIG.floorY);
+      ctx.moveTo(p.x + p.w - 36, p.y + p.h);
+      ctx.lineTo(p.x + p.w - 36, CONFIG.floorY);
+      ctx.stroke();
+
+      ctx.strokeStyle = "#1f2a35";
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.moveTo(p.x + 36, p.y + p.h + 18);
+      ctx.lineTo(p.x + 88, CONFIG.floorY);
+      ctx.moveTo(p.x + p.w - 36, p.y + p.h + 18);
+      ctx.lineTo(p.x + p.w - 88, CONFIG.floorY);
+      ctx.stroke();
+    } else if (p.support === "cables") {
+      ctx.strokeStyle = "#48596a";
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.moveTo(p.x + 22, 34);
+      ctx.lineTo(p.x + 22, p.y);
+      ctx.moveTo(p.x + p.w - 22, 34);
+      ctx.lineTo(p.x + p.w - 22, p.y);
+      ctx.stroke();
+    } else if (p.support === "pillars") {
+      const pillarW = 22;
+      const pillars = [p.x + 28, p.x + p.w - 28 - pillarW];
+      for (const px of pillars) {
+        const pg = ctx.createLinearGradient(px, 0, px + pillarW, 0);
+        pg.addColorStop(0, "#151d25");
+        pg.addColorStop(0.4, "#3b4c5c");
+        pg.addColorStop(1, "#121920");
+        ctx.fillStyle = pg;
+        ctx.fillRect(px, p.y + p.h, pillarW, CONFIG.floorY - (p.y + p.h));
+
+        // Subtle glowing conduit stripe inside bridge pillars
+        ctx.fillStyle = "rgba(255, 190, 72, 0.25)";
+        ctx.fillRect(px + pillarW * 0.5 - 1.5, p.y + p.h + 8, 3, CONFIG.floorY - (p.y + p.h) - 16);
+      }
+    } else if (p.support === "brackets") {
+      ctx.strokeStyle = "#354554";
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      const leftWall = p.x < CONFIG.virtualWidth * 0.5;
+      if (leftWall) {
+        ctx.moveTo(0, p.y + p.h + 46);
+        ctx.lineTo(p.x + p.w * 0.65, p.y + p.h);
+      } else {
+        ctx.moveTo(CONFIG.virtualWidth, p.y + p.h + 46);
+        ctx.lineTo(p.x + p.w * 0.35, p.y + p.h);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawPlatforms(ctx) {
+    for (const p of state.platforms) {
+      drawPlatformSupports(ctx, p);
+
+      ctx.save();
+      if (p.type === "floor") {
+        // Solid industrial deck floor
+        const floorGrad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+        floorGrad.addColorStop(0, "#293542");
+        floorGrad.addColorStop(0.18, "#1b242e");
+        floorGrad.addColorStop(1, "#0b1015");
+        ctx.fillStyle = floorGrad;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+
+        // Crisp walkable surface edge highlight
+        ctx.fillStyle = "#8aa0b5";
+        ctx.fillRect(p.x, p.y, p.w, 3);
+
+        // Warm tungsten floor reflection strip
+        ctx.fillStyle = "rgba(255, 190, 72, 0.25)";
+        ctx.fillRect(p.x, p.y + 3, p.w, 2);
+
+        // Segmented floor deck plate seams + rivets
+        ctx.strokeStyle = "rgba(8, 12, 16, 0.65)";
+        ctx.lineWidth = 2;
+        for (let sx = 80; sx < p.w; sx += 80) {
+          ctx.beginPath();
+          ctx.moveTo(sx, p.y + 5);
+          ctx.lineTo(sx, p.y + 38);
+          ctx.stroke();
+        }
+        ctx.fillStyle = "rgba(166, 186, 203, 0.22)";
+        for (let rx = 18; rx < p.w; rx += 80) {
+          ctx.beginPath();
+          ctx.arc(rx, p.y + 18, 2, 0, Math.PI * 2);
+          ctx.arc(rx + 44, p.y + 18, 2, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else {
+        // Drop shadow under floating/elevated platform
+        ctx.fillStyle = "rgba(0, 0, 0, 0.42)";
+        ctx.fillRect(p.x + 3, p.y + 5, p.w, p.h);
+
+        // Metallic girder body
+        const bodyGrad = ctx.createLinearGradient(0, p.y, 0, p.y + p.h);
+        bodyGrad.addColorStop(0, "#4b5e70");
+        bodyGrad.addColorStop(0.26, "#2c3947");
+        bodyGrad.addColorStop(0.82, "#19222b");
+        bodyGrad.addColorStop(1, "#10161d");
+        ctx.fillStyle = bodyGrad;
+        ctx.fillRect(p.x, p.y, p.w, p.h);
+
+        // Crisp high-contrast walkable top plate for 2D platformer readability
+        ctx.fillStyle = p.type === "bridge" ? "#e5c278" : "#9db3c6";
+        ctx.fillRect(p.x, p.y, p.w, 3.5);
+
+        // Subtle industrial hazard stripes on platform ends
+        ctx.fillStyle = CONFIG.colors.hazard;
+        ctx.fillRect(p.x + 4, p.y + 6, 10, p.h - 10);
+        ctx.fillRect(p.x + p.w - 14, p.y + 6, 10, p.h - 10);
+
+        // Center grating ticks & rivets
+        ctx.fillStyle = "rgba(18, 26, 34, 0.65)";
+        for (let gx = p.x + 24; gx < p.x + p.w - 22; gx += 18) {
+          ctx.fillRect(gx, p.y + 9, 10, 6);
+        }
+
+        // Subtle glowing underside strip light
+        ctx.fillStyle = p.type === "bridge"
+          ? "rgba(255, 194, 78, 0.55)"
+          : "rgba(82, 220, 242, 0.34)";
+        ctx.fillRect(p.x + 18, p.y + p.h - 2, p.w - 36, 2);
+
+        // Metallic frame border
+        ctx.strokeStyle = "rgba(15, 22, 29, 0.9)";
+        ctx.lineWidth = 1.5;
+        ctx.strokeRect(p.x, p.y, p.w, p.h);
+      }
+      ctx.restore();
+    }
+  }
+
+  function drawSteamPlumes(ctx) {
+    ctx.save();
+    for (const s of state.steam) {
+      const fade = Math.sin(s.life * Math.PI);
+      const alpha = fade * 0.085;
+      if (alpha <= 0.002) continue;
+
+      const r = s.radius * (0.6 + s.life * 0.9);
+      const g = ctx.createRadialGradient(s.x, s.y, 1, s.x, s.y, r);
+      g.addColorStop(0, `rgba(210, 228, 238, ${alpha})`);
+      g.addColorStop(1, "rgba(210, 228, 238, 0)");
+      ctx.fillStyle = g;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawAtmosphericLighting(ctx) {
+    const w = CONFIG.virtualWidth;
+    const h = CONFIG.virtualHeight;
+    const warm = state.mode === "loading" ? 0.35 + state.loadProgress * 0.65 : 1;
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+
+    // Subtle warm incandescent bounce along the center bridge & floor
+    const centerBounce = ctx.createRadialGradient(640, 325, 10, 640, 325, 260);
+    centerBounce.addColorStop(0, `rgba(255, 188, 72, ${0.14 * warm})`);
+    centerBounce.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = centerBounce;
+    ctx.fillRect(360, 60, 560, 520);
+
+    // Subtle cool cyan depth haze near upper outer bays
+    const hazeL = ctx.createRadialGradient(140, 140, 10, 140, 140, 290);
+    hazeL.addColorStop(0, "rgba(82, 220, 242, 0.05)");
+    hazeL.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = hazeL;
+    ctx.fillRect(0, 0, 440, 440);
+
+    const hazeR = ctx.createRadialGradient(w - 140, 140, 10, w - 140, 140, 290);
+    hazeR.addColorStop(0, "rgba(82, 220, 242, 0.05)");
+    hazeR.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = hazeR;
+    ctx.fillRect(w - 440, 0, 440, 440);
+
+    ctx.restore();
+
+    // Soft atmospheric vignette framing the 2D platformer chamber
+    ctx.save();
+    const vig = ctx.createRadialGradient(w * 0.5, h * 0.48, h * 0.36, w * 0.5, h * 0.5, w * 0.64);
+    vig.addColorStop(0, "rgba(0, 0, 0, 0)");
+    vig.addColorStop(1, "rgba(4, 7, 10, 0.44)");
+    ctx.fillStyle = vig;
+    ctx.fillRect(0, 0, w, h);
     ctx.restore();
   }
 
@@ -524,13 +1158,13 @@
     if (state.mode !== "standby") return;
 
     const cx = CONFIG.virtualWidth * 0.5;
-    const cy = 626;
+    const cy = 682;
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = '600 15px ui-monospace, "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = "rgba(230, 195, 122, 0.85)";
-    ctx.fillText("LABORATORY CANVAS READY — AWAITING GAMEPLAY IMPLEMENTATION", cx, cy);
+    ctx.font = '600 13px ui-monospace, "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = "rgba(230, 195, 122, 0.78)";
+    ctx.fillText("PLATFORMER ENVIRONMENT READY — AWAITING PLAYER & GAMEPLAY SYSTEMS", cx, cy);
     ctx.restore();
   }
 
@@ -552,9 +1186,20 @@
     ctx.translate(state.offsetX, state.offsetY);
     ctx.scale(state.scale, state.scale);
 
-    drawLabGrid(ctx);
+    // Layered back-to-front 2D platformer environment
+    drawIndustrialWall(ctx);
+    drawBackgroundPipes(ctx);
+    drawPowerCables(ctx);
+    drawWallCapacitors(ctx);
+    for (const gauge of state.gauges) {
+      drawPressureGauge(ctx, gauge);
+    }
     drawVacuumTubes(ctx);
     drawCapstanUnit(ctx);
+    drawHangingLamps(ctx);
+    drawSteamPlumes(ctx);
+    drawPlatforms(ctx);
+    drawAtmosphericLighting(ctx);
     drawParticles(ctx);
     drawStandbyReadout(ctx);
 

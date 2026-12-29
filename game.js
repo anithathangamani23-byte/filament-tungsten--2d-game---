@@ -17,10 +17,23 @@
     loadingDuration: 2.2, // seconds
     particleCount: 54,
     steamCount: 28,
+    physics: {
+      gravity: 1680, // px/s^2 downward acceleration
+      jumpStrength: 715, // px/s initial upward impulse (~152px peak jump height)
+      maxFallSpeed: 980, // terminal velocity px/s
+    },
+    capsten: {
+      x: 640,
+      y: 224,
+    },
     player: {
       width: 40,
       height: 64,
-      speed: 290,
+      speed: 310, // max horizontal speed px/s
+      accel: 2400, // smooth ground acceleration px/s^2
+      groundDrag: 14, // smooth deceleration factor when stopping on ground
+      airAccel: 1650, // responsive air steering px/s^2
+      airDrag: 4.5, // gentle air momentum preservation
       minX: 28, // Inside left structural steel I-beam column
       maxX: 1280 - 28, // Inside right structural steel I-beam column
     },
@@ -78,9 +91,16 @@
     offsetX: 0,
     offsetY: 0,
     capstanAngle: 0,
+    capsten: {
+      engaged: false,
+      power: 0, // smoothly ramps 0 -> 1 while F is held
+    },
     keys: {
       left: false,
       right: false,
+      jumpHeld: false,
+      jumpQueued: false,
+      capsten: false,
     },
     player: null,
     playerDust: [],
@@ -284,9 +304,11 @@
       width,
       height,
       vx: 0,
+      vy: 0,
       speed,
+      isGrounded: true,
       facing: 1, // 1 = right, -1 = left
-      state: "idle", // "idle" | "running"
+      state: "idle", // "idle" | "running" | "jumping" | "falling"
       animTime: 0,
       dustTimer: 0,
     };
@@ -377,31 +399,152 @@
     }
   }
 
+  function spawnFootBurst(x, y, count, speedX, speedY) {
+    for (let i = 0; i < count; i++) {
+      state.playerDust.push({
+        x: x + (Math.random() - 0.5) * 18,
+        y: y - 2,
+        vx: (Math.random() - 0.5) * speedX,
+        vy: -14 - Math.random() * speedY,
+        radius: 2.2 + Math.random() * 2.5,
+        life: 0.28 + Math.random() * 0.16,
+        maxLife: 0.44,
+        isSpark: Math.random() > 0.5,
+      });
+    }
+  }
+
+  function findSupportBelow(centerX, footY) {
+    let closestY = CONFIG.floorY;
+    for (const plat of state.platforms) {
+      if (centerX >= plat.x - 10 && centerX <= plat.x + plat.w + 10) {
+        if (plat.y >= footY - 4 && plat.y < closestY) {
+          closestY = plat.y;
+        }
+      }
+    }
+    return closestY;
+  }
+
+  function updateCapstenEngagement(dt) {
+    const wantEngage = state.mode === "standby" && state.keys.capsten;
+    state.capsten.engaged = wantEngage;
+
+    if (wantEngage) {
+      state.capsten.power = Math.min(1, state.capsten.power + dt * 3.8);
+    } else {
+      state.capsten.power = Math.max(0, state.capsten.power - dt * 2.6);
+    }
+
+    const baseSpin = state.mode === "standby" ? 0.55 : 0.32;
+    const extraSpin = state.capsten.power * 3.4;
+    state.capstanAngle += dt * (baseSpin + extraSpin);
+  }
+
   function updatePlayer(dt) {
     const p = state.player;
     if (!p) return;
 
+    // 1. Read responsive directional input (active only in standby mode)
     let moveDir = 0;
     if (state.mode === "standby") {
       if (state.keys.left) moveDir -= 1;
       if (state.keys.right) moveDir += 1;
     }
 
-    p.vx = moveDir * p.speed;
+    // 2. Smooth horizontal acceleration & drag (responsive on ground and in air)
+    const accel = p.isGrounded ? CONFIG.player.accel : CONFIG.player.airAccel;
+    const drag = p.isGrounded ? CONFIG.player.groundDrag : CONFIG.player.airDrag;
 
     if (moveDir !== 0) {
       p.facing = moveDir;
+      p.vx += moveDir * accel * dt;
+      if (Math.abs(p.vx) > p.speed) {
+        p.vx = Math.sign(p.vx) * p.speed;
+      }
+    } else {
+      p.vx *= Math.exp(-drag * dt);
+      if (Math.abs(p.vx) < 6) {
+        p.vx = 0;
+      }
+    }
+
+    // 3. Single grounded jump check (prevents repeated jumping while airborne)
+    if (state.mode === "standby" && state.keys.jumpQueued && p.isGrounded) {
+      p.vy = -CONFIG.physics.jumpStrength;
+      p.isGrounded = false;
+      spawnFootBurst(p.x + p.width * 0.5, p.y + p.height, 6, 95, 36);
+    }
+    state.keys.jumpQueued = false;
+
+    // 4. Horizontal integration & chamber wall boundary clamping
+    p.x += p.vx * dt;
+    const minX = CONFIG.player.minX;
+    const maxX = CONFIG.player.maxX - p.width;
+    if (p.x < minX) {
+      p.x = minX;
+      p.vx = 0;
+    } else if (p.x > maxX) {
+      p.x = maxX;
+      p.vx = 0;
+    }
+
+    // 5. Gravity & vertical velocity integration
+    const prevBottom = p.y + p.height;
+    const wasGrounded = p.isGrounded;
+    p.vy = Math.min(CONFIG.physics.maxFallSpeed, p.vy + CONFIG.physics.gravity * dt);
+    p.y += p.vy * dt;
+    const nextBottom = p.y + p.height;
+
+    // 6. Ground & metallic platform top-surface collision detection
+    let landedY = null;
+    if (p.vy >= 0) {
+      for (const plat of state.platforms) {
+        const overlapX = p.x + p.width - 4 > plat.x && p.x + 4 < plat.x + plat.w;
+        if (!overlapX) continue;
+
+        const crossedTop = prevBottom <= plat.y + 6 && nextBottom >= plat.y;
+        if (crossedTop) {
+          if (landedY === null || plat.y < landedY) {
+            landedY = plat.y;
+          }
+        }
+      }
+    }
+
+    // Safety fallback floor clamp
+    if (landedY === null && nextBottom >= CONFIG.floorY) {
+      landedY = CONFIG.floorY;
+    }
+
+    if (landedY !== null) {
+      p.y = landedY - p.height;
+      if (!wasGrounded && p.vy > 140) {
+        spawnFootBurst(p.x + p.width * 0.5, landedY, 8, 120, 42);
+      }
+      p.vy = 0;
+      p.isGrounded = true;
+    } else {
+      p.isGrounded = false;
+    }
+
+    // 7. Visual state & animation timing
+    if (!p.isGrounded) {
+      p.state = p.vy < 0 ? "jumping" : "falling";
+      p.animTime += dt * 4.5;
+      p.dustTimer = 0;
+    } else if (Math.abs(p.vx) > 18) {
       p.state = "running";
-      p.x += p.vx * dt;
-      p.animTime += dt * 11;
+      const speedRatio = Math.min(1.2, Math.abs(p.vx) / p.speed);
+      p.animTime += dt * (8 + speedRatio * 5);
 
       // Subtle warm spark/dust puffs kicked up behind running boots
       p.dustTimer -= dt;
       if (p.dustTimer <= 0) {
-        p.dustTimer = 0.08;
+        p.dustTimer = 0.085;
         state.playerDust.push({
           x: p.x + p.width * 0.5 - p.facing * 10 + (Math.random() - 0.5) * 6,
-          y: CONFIG.floorY - 3,
+          y: p.y + p.height - 3,
           vx: -p.facing * (28 + Math.random() * 32),
           vy: -16 - Math.random() * 24,
           radius: 2.2 + Math.random() * 2.4,
@@ -416,21 +559,7 @@
       p.dustTimer = 0;
     }
 
-    // Clamp player strictly inside the laboratory boundaries
-    const minX = CONFIG.player.minX;
-    const maxX = CONFIG.player.maxX - p.width;
-    if (p.x < minX) {
-      p.x = minX;
-      p.vx = 0;
-    } else if (p.x > maxX) {
-      p.x = maxX;
-      p.vx = 0;
-    }
-
-    // Keep player grounded on the laboratory deck floor
-    p.y = CONFIG.floorY - p.height;
-
-    // Update running dust/spark particles
+    // 8. Update foot dust/spark particles
     for (let i = state.playerDust.length - 1; i >= 0; i--) {
       const d = state.playerDust[i];
       d.life -= dt;
@@ -448,8 +577,8 @@
     if (!Number.isFinite(dt) || dt <= 0) return;
 
     state.time += dt;
-    state.capstanAngle += dt * (state.mode === "standby" ? 0.55 : 0.32);
     updateLoadingProgress(dt);
+    updateCapstenEngagement(dt);
     updateSteam(dt);
     updatePlayer(dt);
     updateParticles(dt);
@@ -1286,50 +1415,105 @@
     ctx.closePath();
   }
 
+  function drawCapstenLink(ctx) {
+    const power = state.capsten.power;
+    const p = state.player;
+    if (!p || power <= 0.02) return;
+
+    const ax = CONFIG.capsten.x;
+    const ay = CONFIG.capsten.y;
+    const bx = p.x + p.width * 0.5 - p.facing * 11;
+    const by = p.y + 28;
+    const mx = (ax + bx) * 0.5;
+    const my = (ay + by) * 0.5;
+    const vib = Math.sin(state.time * 42) * 5 * power;
+
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    ctx.lineCap = "round";
+
+    // Outer amber glow beam
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.quadraticCurveTo(mx + vib, my + (1 - power) * 28, bx, by);
+    ctx.strokeStyle = `rgba(255, 168, 48, ${0.32 * power})`;
+    ctx.lineWidth = 14 * power + 4;
+    ctx.stroke();
+
+    // Bright incandescent tungsten core line
+    ctx.beginPath();
+    ctx.moveTo(ax, ay);
+    ctx.quadraticCurveTo(mx + vib, my + (1 - power) * 28, bx, by);
+    ctx.strokeStyle = `rgba(255, 245, 206, ${0.9 * power})`;
+    ctx.lineWidth = 2.6 * power + 1;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
   function drawPlayer(ctx) {
     const p = state.player;
     if (!p) return;
 
     const isRunning = p.state === "running";
+    const isJumping = p.state === "jumping";
+    const isFalling = p.state === "falling";
+    const isAirborne = isJumping || isFalling;
     const centerX = p.x + p.width * 0.5;
     const footY = p.y + p.height;
 
-    // Animation offsets for distinct idle vs running visual states
+    // Animation offsets for idle, running, jumping & falling visual states
     const stride = isRunning ? Math.sin(p.animTime) : 0;
-    const bob = isRunning
+    const bob = isAirborne
+      ? 0
+      : isRunning
       ? Math.abs(Math.sin(p.animTime)) * 4.5
       : Math.sin(p.animTime) * 2.2;
-    const lean = isRunning ? 0.14 : 0;
-    const armSwing = isRunning ? stride * 0.72 : Math.sin(p.animTime * 0.9) * 0.08;
-    const glowPulse = isRunning
-      ? 0.92 + Math.sin(p.animTime * 1.4) * 0.08
-      : 0.78 + Math.sin(p.animTime * 1.1) * 0.12;
+    const lean = isRunning ? 0.14 : isJumping ? 0.08 : isFalling ? -0.05 : 0;
+    const armSwing = isRunning
+      ? stride * 0.72
+      : isJumping
+      ? -0.65
+      : isFalling
+      ? -1.05
+      : Math.sin(p.animTime * 0.9) * 0.08;
+    const backLegAngle = isRunning ? -stride * 0.68 : isJumping ? 0.36 : isFalling ? -0.25 : 0;
+    const frontLegAngle = isRunning ? stride * 0.68 : isJumping ? -0.45 : isFalling ? 0.28 : 0;
+    const glowPulse =
+      (isRunning || isAirborne
+        ? 0.92 + Math.sin(p.animTime * 1.4) * 0.08
+        : 0.78 + Math.sin(p.animTime * 1.1) * 0.12) +
+      state.capsten.power * 0.25;
 
-    // Grounded contact shadow on the metallic deck
+    // Grounded contact shadow projected onto the nearest platform/floor below
+    const shadowY = findSupportBelow(centerX, footY);
+    const heightAbove = Math.max(0, shadowY - footY);
+    const shadowScale = Math.max(0.32, 1 - heightAbove / 240);
     ctx.save();
-    const shadowW = isRunning ? 22 + Math.abs(stride) * 4 : 20;
-    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    const shadowW = (isRunning ? 22 + Math.abs(stride) * 4 : 20) * shadowScale;
+    ctx.fillStyle = `rgba(0, 0, 0, ${0.45 * shadowScale})`;
     ctx.beginPath();
-    ctx.ellipse(centerX, footY + 1, shadowW, 4.5, 0, 0, Math.PI * 2);
+    ctx.ellipse(centerX, shadowY + 1, shadowW, 4.5 * shadowScale, 0, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
     // Soft ambient tungsten glow around the player
     ctx.save();
     ctx.globalCompositeOperation = "lighter";
+    const haloR = 58 + state.capsten.power * 26;
     const halo = ctx.createRadialGradient(
       centerX + p.facing * 4,
       p.y + 18 - bob,
       4,
       centerX + p.facing * 4,
       p.y + 18 - bob,
-      58
+      haloR
     );
-    halo.addColorStop(0, `rgba(255, 198, 86, ${0.24 * glowPulse})`);
+    halo.addColorStop(0, `rgba(255, 198, 86, ${Math.min(0.55, 0.24 * glowPulse)})`);
     halo.addColorStop(1, "rgba(0, 0, 0, 0)");
     ctx.fillStyle = halo;
     ctx.beginPath();
-    ctx.arc(centerX + p.facing * 4, p.y + 18 - bob, 58, 0, Math.PI * 2);
+    ctx.arc(centerX + p.facing * 4, p.y + 18 - bob, haloR, 0, Math.PI * 2);
     ctx.fill();
     ctx.restore();
 
@@ -1339,9 +1523,9 @@
     ctx.scale(p.facing, 1);
 
     // Back leg
-    drawPlayerLeg(ctx, isRunning ? -stride * 0.68 : 0, -1, "#1e2934", "#5c401a");
+    drawPlayerLeg(ctx, backLegAngle, -1, "#1e2934", "#5c401a");
     // Front leg
-    drawPlayerLeg(ctx, isRunning ? stride * 0.68 : 0, 1, "#354656", "#b38945");
+    drawPlayerLeg(ctx, frontLegAngle, 1, "#354656", "#b38945");
 
     // Torso, backpack, head & arms with subtle lean + breathing bob
     ctx.save();
@@ -1460,14 +1644,16 @@
     const cx = CONFIG.virtualWidth * 0.5;
     const cy = 682;
     const statusText = state.player ? state.player.state.toUpperCase() : "IDLE";
-    const facingText = state.player && state.player.facing < 0 ? "LEFT" : "RIGHT";
+    const capstenText = state.capsten.engaged ? "ENGAGED" : "STANDBY";
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = '600 13px ui-monospace, "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = "rgba(230, 195, 122, 0.82)";
+    ctx.font = '600 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
+    ctx.fillStyle = state.capsten.engaged
+      ? "rgba(255, 224, 132, 0.95)"
+      : "rgba(230, 195, 122, 0.82)";
     ctx.fillText(
-      `MOVE: A / D  OR  ← / →   |   STATE: ${statusText}   |   FACING: ${facingText}`,
+      `MOVE: A/D OR ←/→  |  JUMP: SPACE / ↑  |  CAPSTEN: F (${capstenText})  |  STATE: ${statusText}`,
       cx,
       cy
     );
@@ -1505,6 +1691,7 @@
     drawHangingLamps(ctx);
     drawSteamPlumes(ctx);
     drawPlatforms(ctx);
+    drawCapstenLink(ctx);
     drawPlayerDust(ctx);
     drawPlayer(ctx);
     drawAtmosphericLighting(ctx);
@@ -1564,6 +1751,9 @@
   function resetInput() {
     state.keys.left = false;
     state.keys.right = false;
+    state.keys.jumpHeld = false;
+    state.keys.jumpQueued = false;
+    state.keys.capsten = false;
   }
 
   function setMovementKey(event, isDown) {
@@ -1576,6 +1766,26 @@
     } else if (code === "ArrowRight" || code === "KeyD" || key === "arrowright" || key === "d") {
       if (event.cancelable) event.preventDefault();
       state.keys.right = isDown;
+    } else if (
+      code === "Space" ||
+      code === "ArrowUp" ||
+      code === "KeyW" ||
+      key === " " ||
+      key === "arrowup" ||
+      key === "w"
+    ) {
+      if (event.cancelable) event.preventDefault();
+      if (isDown) {
+        // Queue a single jump only on fresh key press (ignore auto-repeat while held)
+        if (!event.repeat && !state.keys.jumpHeld) {
+          state.keys.jumpQueued = true;
+        }
+        state.keys.jumpHeld = true;
+      } else {
+        state.keys.jumpHeld = false;
+      }
+    } else if (code === "KeyF" || key === "f") {
+      state.keys.capsten = isDown;
     }
   }
 

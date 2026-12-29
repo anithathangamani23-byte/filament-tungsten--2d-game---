@@ -10,6 +10,9 @@
   const CONFIG = {
     virtualWidth: 1280,
     virtualHeight: 720,
+    fixedStep: 1 / 60, // 60 Hz fixed update step for consistent simulation
+    maxDelta: 0.05, // Clamp large frame gaps (e.g., tab switch or lag spike)
+    maxSubSteps: 5, // Prevent spiral of death on very slow frames
     loadingDuration: 2.2, // seconds
     tubeCount: 6,
     particleCount: 42,
@@ -42,9 +45,15 @@
 
   // Shared application state
   const state = {
+    initialized: false,
+    eventsBound: false,
+    isRunning: false,
+    rafId: null,
+    resizeObserver: null,
     mode: "loading", // "loading" | "title" | "standby"
     time: 0,
     lastFrame: 0,
+    accumulator: 0,
     loadProgress: 0,
     viewWidth: 1280,
     viewHeight: 720,
@@ -75,26 +84,62 @@
   }
 
   /* ------------------------------------------------------------------------
-   * Responsive Canvas Setup
+   * Responsive Canvas Resizing & Clearing System
    * --------------------------------------------------------------------- */
   function resizeCanvas() {
-    if (!dom.canvas || !dom.ctx) return;
+    if (!dom.canvas || !dom.ctx) return false;
 
-    state.dpr = Math.min(window.devicePixelRatio || 1, 2);
-    state.viewWidth = Math.max(1, window.innerWidth);
-    state.viewHeight = Math.max(1, window.innerHeight);
+    const container = dom.canvas.parentElement;
+    const rect = container ? container.getBoundingClientRect() : null;
+    const cssWidth = rect && rect.width > 0 ? rect.width : window.innerWidth;
+    const cssHeight = rect && rect.height > 0 ? rect.height : window.innerHeight;
 
-    dom.canvas.width = Math.round(state.viewWidth * state.dpr);
-    dom.canvas.height = Math.round(state.viewHeight * state.dpr);
-    dom.canvas.style.width = `${state.viewWidth}px`;
-    dom.canvas.style.height = `${state.viewHeight}px`;
+    if (!Number.isFinite(cssWidth) || !Number.isFinite(cssHeight) || cssWidth <= 0 || cssHeight <= 0) {
+      return false;
+    }
+
+    const nextDpr = Math.min(window.devicePixelRatio || 1, 2);
+    const nextViewWidth = Math.max(1, Math.round(cssWidth));
+    const nextViewHeight = Math.max(1, Math.round(cssHeight));
+    const nextPixelWidth = Math.max(1, Math.round(nextViewWidth * nextDpr));
+    const nextPixelHeight = Math.max(1, Math.round(nextViewHeight * nextDpr));
+
+    const sizeChanged =
+      dom.canvas.width !== nextPixelWidth ||
+      dom.canvas.height !== nextPixelHeight ||
+      state.dpr !== nextDpr;
+
+    state.dpr = nextDpr;
+    state.viewWidth = nextViewWidth;
+    state.viewHeight = nextViewHeight;
+
+    if (sizeChanged) {
+      dom.canvas.width = nextPixelWidth;
+      dom.canvas.height = nextPixelHeight;
+      dom.canvas.style.width = `${state.viewWidth}px`;
+      dom.canvas.style.height = `${state.viewHeight}px`;
+    }
 
     // Fit virtual coordinate space cleanly inside any viewport aspect ratio
     const scaleX = state.viewWidth / CONFIG.virtualWidth;
     const scaleY = state.viewHeight / CONFIG.virtualHeight;
-    state.scale = Math.min(scaleX, scaleY);
+    state.scale = Math.max(0.01, Math.min(scaleX, scaleY));
     state.offsetX = (state.viewWidth - CONFIG.virtualWidth * state.scale) * 0.5;
     state.offsetY = (state.viewHeight - CONFIG.virtualHeight * state.scale) * 0.5;
+
+    // Immediately redraw after resize to prevent blank/flashing frames
+    if (sizeChanged && state.initialized) {
+      render();
+    }
+
+    return true;
+  }
+
+  function clearCanvas(ctx) {
+    if (!ctx || !dom.canvas) return;
+    // Reset any active transforms so the full backing buffer is always cleared
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, dom.canvas.width, dom.canvas.height);
   }
 
   /* ------------------------------------------------------------------------
@@ -149,9 +194,15 @@
    * --------------------------------------------------------------------- */
   function setMode(nextMode) {
     state.mode = nextMode;
-    dom.loadingScreen.classList.toggle("hidden", nextMode !== "loading");
-    dom.titleScreen.classList.toggle("hidden", nextMode !== "title");
-    dom.labHud.classList.toggle("hidden", nextMode !== "standby");
+    if (dom.loadingScreen) {
+      dom.loadingScreen.classList.toggle("hidden", nextMode !== "loading");
+    }
+    if (dom.titleScreen) {
+      dom.titleScreen.classList.toggle("hidden", nextMode !== "title");
+    }
+    if (dom.labHud) {
+      dom.labHud.classList.toggle("hidden", nextMode !== "standby");
+    }
   }
 
   function updateLoadingProgress(dt) {
@@ -160,15 +211,15 @@
     state.loadProgress = Math.min(1, state.loadProgress + dt / CONFIG.loadingDuration);
     const percent = Math.round(state.loadProgress * 100);
 
-    dom.loaderFill.style.width = `${percent}%`;
-    dom.loaderPercent.textContent = `${percent}%`;
-    dom.loaderBarWrap.setAttribute("aria-valuenow", String(percent));
+    if (dom.loaderFill) dom.loaderFill.style.width = `${percent}%`;
+    if (dom.loaderPercent) dom.loaderPercent.textContent = `${percent}%`;
+    if (dom.loaderBarWrap) dom.loaderBarWrap.setAttribute("aria-valuenow", String(percent));
 
     const msgIndex = Math.min(
       LOADING_MESSAGES.length - 1,
       Math.floor(state.loadProgress * LOADING_MESSAGES.length)
     );
-    dom.loaderStatus.textContent = LOADING_MESSAGES[msgIndex];
+    if (dom.loaderStatus) dom.loaderStatus.textContent = LOADING_MESSAGES[msgIndex];
 
     if (state.loadProgress >= 1) {
       setMode("title");
@@ -176,7 +227,7 @@
   }
 
   /* ------------------------------------------------------------------------
-   * Scene Update
+   * Update Function (fixed-timestep simulation)
    * --------------------------------------------------------------------- */
   function updateParticles(dt) {
     for (const p of state.particles) {
@@ -192,7 +243,9 @@
     }
   }
 
-  function updateScene(dt) {
+  function update(dt) {
+    if (!Number.isFinite(dt) || dt <= 0) return;
+
     state.time += dt;
     state.capstanAngle += dt * (state.mode === "standby" ? 0.55 : 0.32);
     updateLoadingProgress(dt);
@@ -481,16 +534,21 @@
     ctx.restore();
   }
 
-  function renderScene() {
-    if (!dom.ctx) return;
+  function render() {
+    if (!dom.ctx || !dom.canvas) return;
     const ctx = dom.ctx;
 
+    // 1. Always clear the full physical canvas before drawing the next frame
+    clearCanvas(ctx);
+
+    // 2. Apply consistent DPR scaling for crisp rendering on all displays
     ctx.save();
     ctx.scale(state.dpr, state.dpr);
+    ctx.imageSmoothingEnabled = true;
 
     drawBackdrop(ctx);
 
-    // Apply responsive framing transform for virtual laboratory space
+    // 3. Apply responsive framing transform for the virtual laboratory space
     ctx.translate(state.offsetX, state.offsetY);
     ctx.scale(state.scale, state.scale);
 
@@ -504,20 +562,74 @@
   }
 
   /* ------------------------------------------------------------------------
-   * Main Loop & Event Binding
+   * requestAnimationFrame Game Loop
    * --------------------------------------------------------------------- */
-  function gameLoop(now) {
-    const rawDt = (now - state.lastFrame) / 1000;
-    state.lastFrame = now;
-    const dt = Math.min(0.05, Math.max(0.001, rawDt));
+  function gameLoop(timestamp) {
+    if (!state.isRunning) return;
 
-    updateScene(dt);
-    renderScene();
-    requestAnimationFrame(gameLoop);
+    const now = Number.isFinite(timestamp) ? timestamp : performance.now();
+    if (state.lastFrame <= 0) {
+      state.lastFrame = now;
+    }
+
+    const rawDt = Math.max(0, (now - state.lastFrame) / 1000);
+    state.lastFrame = now;
+    const clampedDt = Math.min(CONFIG.maxDelta, rawDt);
+
+    // Fixed-timestep accumulator keeps updates consistent across refresh rates
+    state.accumulator += clampedDt;
+    let steps = 0;
+    while (state.accumulator >= CONFIG.fixedStep && steps < CONFIG.maxSubSteps) {
+      update(CONFIG.fixedStep);
+      state.accumulator -= CONFIG.fixedStep;
+      steps++;
+    }
+    if (steps === CONFIG.maxSubSteps) {
+      state.accumulator = 0;
+    }
+
+    render();
+    state.rafId = window.requestAnimationFrame(gameLoop);
+  }
+
+  function startGameLoop() {
+    if (state.isRunning) return;
+    state.isRunning = true;
+    state.lastFrame = 0;
+    state.accumulator = 0;
+    state.rafId = window.requestAnimationFrame(gameLoop);
+  }
+
+  function stopGameLoop() {
+    state.isRunning = false;
+    if (state.rafId !== null) {
+      window.cancelAnimationFrame(state.rafId);
+      state.rafId = null;
+    }
+  }
+
+  function handleVisibilityChange() {
+    // Prevent a large deltaTime jump when returning to the browser tab
+    if (document.hidden) {
+      state.lastFrame = 0;
+      state.accumulator = 0;
+    } else {
+      state.lastFrame = performance.now();
+    }
   }
 
   function bindEvents() {
+    if (state.eventsBound) return;
+    state.eventsBound = true;
+
     window.addEventListener("resize", resizeCanvas);
+    window.addEventListener("orientationchange", resizeCanvas);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    if (typeof ResizeObserver !== "undefined" && dom.canvas && dom.canvas.parentElement) {
+      state.resizeObserver = new ResizeObserver(() => resizeCanvas());
+      state.resizeObserver.observe(dom.canvas.parentElement);
+    }
 
     if (dom.btnStart) {
       dom.btnStart.addEventListener("click", () => setMode("standby"));
@@ -529,16 +641,28 @@
   }
 
   function initGame() {
+    if (state.initialized) return;
+
     cacheDomElements();
-    if (!dom.canvas || !dom.ctx) return;
+    if (!dom.canvas || !dom.ctx) {
+      console.error("Tungsten Glow Capsten: 2D canvas context could not be initialized.");
+      return;
+    }
+
+    state.loadProgress = 0;
+    state.time = 0;
+    state.capstanAngle = 0;
+    state.accumulator = 0;
+    state.lastFrame = 0;
 
     resizeCanvas();
     initLaboratoryElements();
     bindEvents();
     setMode("loading");
 
-    state.lastFrame = performance.now();
-    requestAnimationFrame(gameLoop);
+    state.initialized = true;
+    render();
+    startGameLoop();
   }
 
   if (document.readyState === "loading") {

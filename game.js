@@ -25,6 +25,11 @@
     capsten: {
       x: 640,
       y: 224,
+      outerRadius: 82,
+      drumRadius: 54,
+      interactionRadius: 175,
+      baseRotationSpeed: 0.42,
+      engagedRotationSpeed: 4.1,
     },
     player: {
       width: 40,
@@ -92,11 +97,7 @@
     scale: 1,
     offsetX: 0,
     offsetY: 0,
-    capstanAngle: 0,
-    capsten: {
-      engaged: false,
-      power: 0, // smoothly ramps 0 -> 1 while F is held
-    },
+    capsten: null,
     keys: {
       left: false,
       right: false,
@@ -408,6 +409,27 @@
     return particles;
   }
 
+  function createCapsten() {
+    const c = CONFIG.capsten;
+    return {
+      x: c.x,
+      y: c.y,
+      outerRadius: c.outerRadius,
+      drumRadius: c.drumRadius,
+      interactionRadius: c.interactionRadius,
+      angle: 0, // outer geared flywheel rotation (radians)
+      drumAngle: 0, // inner wound tungsten drum rotation (radians)
+      rotationSpeed: c.baseRotationSpeed,
+      playerInRange: false,
+      engaged: false,
+      power: 0, // smooth 0 -> 1 energy ramp
+      glowIntensity: 0.72,
+      pulsePhase: 0,
+      distanceToPlayer: Infinity,
+      sparkTimer: 0,
+    };
+  }
+
   function createPlayer() {
     const { width, height, speed } = CONFIG.player;
     return {
@@ -435,6 +457,7 @@
     state.tubes = createVacuumTubes();
     state.steam = createSteamPlumes();
     state.particles = createLabParticles();
+    state.capsten = createCapsten();
     state.player = createPlayer();
     state.playerDust = [];
   }
@@ -641,18 +664,64 @@
   }
 
   function updateCapstenEngagement(dt) {
-    const wantEngage = state.mode === "standby" && state.keys.capsten;
-    state.capsten.engaged = wantEngage;
+    const c = state.capsten;
+    if (!c) return;
 
-    if (wantEngage) {
-      state.capsten.power = Math.min(1, state.capsten.power + dt * 3.8);
+    const p = state.player;
+    if (p) {
+      const px = p.x + p.width * 0.5;
+      const py = p.y + p.height * 0.5;
+      c.distanceToPlayer = Math.hypot(px - c.x, py - c.y);
+      c.playerInRange = state.mode === "standby" && c.distanceToPlayer <= c.interactionRadius;
     } else {
-      state.capsten.power = Math.max(0, state.capsten.power - dt * 2.6);
+      c.distanceToPlayer = Infinity;
+      c.playerInRange = false;
     }
 
-    const baseSpin = state.mode === "standby" ? 0.55 : 0.32;
-    const extraSpin = state.capsten.power * 3.4;
-    state.capstanAngle += dt * (baseSpin + extraSpin);
+    const wantEngage = c.playerInRange && state.keys.capsten;
+    c.engaged = wantEngage;
+
+    if (wantEngage) {
+      c.power = Math.min(1, c.power + dt * 3.4);
+    } else {
+      c.power = Math.max(0, c.power - dt * 2.2);
+    }
+
+    // Smooth angular velocity ramping for mechanical inertia feel
+    const idleSpeed =
+      state.mode === "standby"
+        ? CONFIG.capsten.baseRotationSpeed + (c.playerInRange ? 0.35 : 0)
+        : 0.32;
+    const targetSpeed = idleSpeed + c.power * CONFIG.capsten.engagedRotationSpeed;
+    c.rotationSpeed += (targetSpeed - c.rotationSpeed) * Math.min(1, dt * 6);
+
+    c.angle += c.rotationSpeed * dt;
+    c.drumAngle -= c.rotationSpeed * 1.45 * dt; // counter-rotating inner filament drum
+    c.pulsePhase += dt * (2.4 + c.power * 5.2);
+
+    const warmFactor = state.mode === "loading" ? 0.32 + state.loadProgress * 0.68 : 1;
+    const breath = 0.88 + Math.sin(c.pulsePhase) * 0.12;
+    c.glowIntensity = warmFactor * (0.68 + c.power * 0.52 + (c.playerInRange ? 0.12 : 0)) * breath;
+
+    // Emit crisp golden tungsten sparks from the spinning drum when engaged
+    if (c.power > 0.2) {
+      c.sparkTimer -= dt;
+      if (c.sparkTimer <= 0) {
+        c.sparkTimer = Math.max(0.035, 0.13 - c.power * 0.08);
+        const a = Math.random() * Math.PI * 2;
+        const r = c.drumRadius + 6;
+        state.playerDust.push({
+          x: c.x + Math.cos(a) * r,
+          y: c.y + Math.sin(a) * r,
+          vx: Math.cos(a) * (40 + Math.random() * 65),
+          vy: Math.sin(a) * (40 + Math.random() * 65) - 20,
+          radius: 1.8 + Math.random() * 2.2,
+          life: 0.26 + Math.random() * 0.18,
+          maxLife: 0.44,
+          isSpark: true,
+        });
+      }
+    }
   }
 
   function updatePlayer(dt) {
@@ -1205,87 +1274,267 @@
     }
   }
 
-  function drawCapstanUnit(ctx) {
-    const cx = CONFIG.virtualWidth * 0.5;
-    const cy = 224;
-    const warmFactor = state.mode === "loading" ? 0.35 + state.loadProgress * 0.65 : 1;
+  function drawCapstenInteractionRange(ctx, c) {
+    const inRange = c.playerInRange;
+    const engaged = c.engaged;
+    const r = c.interactionRadius;
+    const alpha = engaged ? 0.72 : inRange ? 0.52 : 0.18;
 
     ctx.save();
-    ctx.translate(cx, cy);
+    ctx.translate(c.x, c.y);
 
-    // Structural mounting ring seated behind the capstan wheel
-    ctx.fillStyle = "#161f28";
-    ctx.beginPath();
-    ctx.arc(0, 0, 96, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.strokeStyle = "rgba(111, 131, 150, 0.35)";
-    ctx.lineWidth = 3;
-    ctx.stroke();
+    // Subtle field fill only when player steps inside interaction range
+    if (inRange) {
+      const fieldGrad = ctx.createRadialGradient(0, 0, c.outerRadius * 0.8, 0, 0, r);
+      fieldGrad.addColorStop(0, "rgba(255, 190, 72, 0)");
+      fieldGrad.addColorStop(
+        0.85,
+        engaged ? "rgba(255, 190, 72, 0.08)" : "rgba(82, 220, 242, 0.05)"
+      );
+      fieldGrad.addColorStop(
+        1,
+        engaged ? "rgba(255, 190, 72, 0.18)" : "rgba(82, 220, 242, 0.12)"
+      );
+      ctx.fillStyle = fieldGrad;
+      ctx.beginPath();
+      ctx.arc(0, 0, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
-    // Soft central incandescent glow pool
-    ctx.globalCompositeOperation = "lighter";
-    const glowGrad = ctx.createRadialGradient(0, 0, 10, 0, 0, 215);
-    glowGrad.addColorStop(0, `rgba(255, 198, 86, ${0.32 * warmFactor})`);
-    glowGrad.addColorStop(0.5, `rgba(233, 106, 28, ${0.1 * warmFactor})`);
-    glowGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
-    ctx.fillStyle = glowGrad;
-    ctx.beginPath();
-    ctx.arc(0, 0, 215, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.globalCompositeOperation = "source-over";
-
-    // Outer diagnostic cyan telemetry ring
+    // Rotating sci-fi dashed perimeter ring
     ctx.save();
-    ctx.rotate(-state.capstanAngle * 0.45);
-    ctx.setLineDash([12, 16]);
-    ctx.strokeStyle = "rgba(82, 220, 242, 0.3)";
-    ctx.lineWidth = 1.6;
+    ctx.rotate(-c.angle * 0.22);
+    ctx.setLineDash(engaged ? [16, 10] : [10, 14]);
+    ctx.strokeStyle = engaged
+      ? `rgba(255, 206, 98, ${alpha})`
+      : inRange
+      ? `rgba(82, 220, 242, ${alpha})`
+      : `rgba(82, 220, 242, ${alpha})`;
+    ctx.lineWidth = inRange ? 2 : 1.4;
     ctx.beginPath();
-    ctx.arc(0, 0, 114, 0, Math.PI * 2);
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.stroke();
     ctx.restore();
 
-    // Rotating brass capstan wheel
-    ctx.save();
-    ctx.rotate(state.capstanAngle);
-    const outerR = 78;
+    // 4 cardinal sci-fi caliper tick markers
+    ctx.strokeStyle = engaged
+      ? "rgba(255, 224, 138, 0.85)"
+      : inRange
+      ? "rgba(120, 235, 250, 0.72)"
+      : "rgba(82, 220, 242, 0.24)";
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.moveTo(Math.cos(a) * (r - 6), Math.sin(a) * (r - 6));
+      ctx.lineTo(Math.cos(a) * (r + 6), Math.sin(a) * (r + 6));
+      ctx.stroke();
+    }
 
-    const rimGrad = ctx.createLinearGradient(-outerR, -outerR, outerR, outerR);
-    rimGrad.addColorStop(0, CONFIG.colors.brassBright);
-    rimGrad.addColorStop(0.5, CONFIG.colors.brassMid);
-    rimGrad.addColorStop(1, CONFIG.colors.brassDark);
-    ctx.strokeStyle = rimGrad;
-    ctx.lineWidth = 10;
+    // Diegetic interaction prompt shown when the player enters range
+    if (state.mode === "standby" && inRange) {
+      const promptY = -c.outerRadius - 28;
+      const text = engaged ? "CAPSTEN ENGAGED" : "[F] ENGAGE CAPSTEN";
+      ctx.font = '700 11.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
+      const padX = 12;
+      const tw = ctx.measureText(text).width + padX * 2;
+
+      ctx.fillStyle = "rgba(10, 16, 22, 0.82)";
+      roundRectPath(ctx, -tw * 0.5, promptY - 12, tw, 24, 12);
+      ctx.fill();
+      ctx.strokeStyle = engaged ? "rgba(255, 206, 98, 0.85)" : "rgba(82, 220, 242, 0.72)";
+      ctx.lineWidth = 1.4;
+      ctx.stroke();
+
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = engaged ? "#ffe9a8" : "#9ff0ff";
+      ctx.fillText(text, 0, promptY + 0.5);
+    }
+
+    ctx.restore();
+  }
+
+  function drawCapstanUnit(ctx) {
+    const c = state.capsten;
+    if (!c) return;
+
+    const glow = c.glowIntensity;
+    const outerR = c.outerRadius;
+    const drumR = c.drumRadius;
+
+    // 1. Interaction range perimeter (drawn behind the physical housing)
+    drawCapstenInteractionRange(ctx, c);
+
+    ctx.save();
+    ctx.translate(c.x, c.y);
+
+    // 2. Heavy industrial mounting stanchions connecting to gantry & bridge
+    ctx.fillStyle = "#1c2631";
+    ctx.fillRect(-16, -outerR - 110, 32, 110); // upper gantry mount
+    ctx.fillRect(-26, outerR - 8, 16, 40); // lower left bridge strut
+    ctx.fillRect(10, outerR - 8, 16, 40); // lower right bridge strut
+    ctx.strokeStyle = "rgba(111, 131, 150, 0.35)";
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(-16, -outerR - 110, 32, 110);
+
+    // 3. Outer bolted gunmetal casing ring
+    const housingR = outerR + 18;
+    const housingGrad = ctx.createRadialGradient(-18, -18, outerR - 6, 0, 0, housingR);
+    housingGrad.addColorStop(0, "#354554");
+    housingGrad.addColorStop(0.65, "#1b2530");
+    housingGrad.addColorStop(1, "#0d131a");
+    ctx.fillStyle = housingGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, outerR, 0, Math.PI * 2);
+    ctx.arc(0, 0, housingR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "rgba(130, 155, 178, 0.42)";
+    ctx.lineWidth = 2.5;
     ctx.stroke();
 
-    // Precision spokes
+    // 8 housing bolts + 4 glowing status indicator LEDs
+    for (let i = 0; i < 8; i++) {
+      const a = (i / 8) * Math.PI * 2;
+      const bx = Math.cos(a) * (housingR - 9);
+      const by = Math.sin(a) * (housingR - 9);
+      if (i % 2 === 0) {
+        ctx.fillStyle = c.engaged
+          ? "#ffdf85"
+          : c.playerInRange
+          ? "#6cecff"
+          : "rgba(82, 220, 242, 0.48)";
+        ctx.beginPath();
+        ctx.arc(bx, by, 3.2, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = "#5f7386";
+        ctx.beginPath();
+        ctx.arc(bx, by, 2.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 4. Additive incandescent tungsten glow halo
+    ctx.globalCompositeOperation = "lighter";
+    const glowR = 175 + c.power * 75;
+    const glowGrad = ctx.createRadialGradient(0, 0, 8, 0, 0, glowR);
+    glowGrad.addColorStop(0, `rgba(255, 206, 96, ${Math.min(0.6, 0.32 * glow)})`);
+    glowGrad.addColorStop(0.42, `rgba(233, 106, 28, ${Math.min(0.32, 0.13 * glow)})`);
+    glowGrad.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = glowGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, glowR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.globalCompositeOperation = "source-over";
+
+    // 5. Rotating outer toothed brass gear flywheel
+    ctx.save();
+    ctx.rotate(c.angle);
+
+    const teeth = 16;
+    ctx.beginPath();
+    for (let i = 0; i < teeth * 2; i++) {
+      const a = (i / (teeth * 2)) * Math.PI * 2;
+      const rad = i % 2 === 0 ? outerR + 4 : outerR - 5;
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+
+    const gearGrad = ctx.createLinearGradient(-outerR, -outerR, outerR, outerR);
+    gearGrad.addColorStop(0, CONFIG.colors.brassBright);
+    gearGrad.addColorStop(0.5, CONFIG.colors.brassMid);
+    gearGrad.addColorStop(1, CONFIG.colors.brassDark);
+    ctx.fillStyle = gearGrad;
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 232, 174, 0.65)";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Recessed dark cavity inside flywheel
+    ctx.fillStyle = "#10171f";
+    ctx.beginPath();
+    ctx.arc(0, 0, outerR - 14, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 6 heavy steel spokes linking flywheel to inner drum
     ctx.strokeStyle = CONFIG.colors.steelLight;
-    ctx.lineWidth = 4;
+    ctx.lineWidth = 4.5;
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       ctx.beginPath();
-      ctx.moveTo(Math.cos(a) * 24, Math.sin(a) * 24);
-      ctx.lineTo(Math.cos(a) * (outerR - 6), Math.sin(a) * (outerR - 6));
+      ctx.moveTo(Math.cos(a) * (drumR - 4), Math.sin(a) * (drumR - 4));
+      ctx.lineTo(Math.cos(a) * (outerR - 13), Math.sin(a) * (outerR - 13));
       ctx.stroke();
     }
     ctx.restore();
 
-    // Inner tungsten core ring
-    ctx.strokeStyle = `rgba(255, 228, 152, ${0.9 * warmFactor})`;
-    ctx.lineWidth = 4;
+    // 6. Counter-rotating mechanical drum with glowing tungsten coil windings
+    ctx.save();
+    ctx.rotate(c.drumAngle);
+
+    const drumGrad = ctx.createRadialGradient(-10, -10, 4, 0, 0, drumR);
+    drumGrad.addColorStop(0, "#2f3e4d");
+    drumGrad.addColorStop(0.75, "#19222c");
+    drumGrad.addColorStop(1, "#0f151b");
+    ctx.fillStyle = drumGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, 24 + Math.sin(state.time * 3) * 1.5, 0, Math.PI * 2);
+    ctx.arc(0, 0, drumR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.colors.brassMid;
+    ctx.lineWidth = 3;
     ctx.stroke();
 
-    const coreGrad = ctx.createRadialGradient(-3, -3, 2, 0, 0, 17);
+    // Wound glowing incandescent tungsten coil arcs around the rotating drum
+    ctx.globalCompositeOperation = "lighter";
+    const coilRings = [drumR - 10, drumR - 19, drumR - 28];
+    coilRings.forEach((cr, idx) => {
+      const segs = 3;
+      for (let s = 0; s < segs; s++) {
+        const start = (s / segs) * Math.PI * 2 + idx * 0.6;
+        const end = start + Math.PI * 0.44;
+        ctx.strokeStyle = `rgba(255, 166, 48, ${Math.min(0.9, 0.48 * glow)})`;
+        ctx.lineWidth = 5.5;
+        ctx.lineCap = "round";
+        ctx.beginPath();
+        ctx.arc(0, 0, cr, start, end);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(255, 245, 206, ${Math.min(1, 0.85 * glow)})`;
+        ctx.lineWidth = 1.8;
+        ctx.beginPath();
+        ctx.arc(0, 0, cr, start + 0.05, end - 0.05);
+        ctx.stroke();
+      }
+    });
+    ctx.globalCompositeOperation = "source-over";
+
+    // Drum flange grip pins so rotation reads crisply
+    ctx.fillStyle = CONFIG.colors.brassBright;
+    for (let i = 0; i < 4; i++) {
+      const a = (i / 4) * Math.PI * 2;
+      ctx.beginPath();
+      ctx.arc(Math.cos(a) * (drumR - 5), Math.sin(a) * (drumR - 5), 3.2, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // 7. Central tungsten core hub
+    ctx.strokeStyle = `rgba(255, 228, 152, ${Math.min(1, 0.92 * glow)})`;
+    ctx.lineWidth = 3.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, 20 + Math.sin(c.pulsePhase) * 1.4, 0, Math.PI * 2);
+    ctx.stroke();
+
+    const coreGrad = ctx.createRadialGradient(-3, -3, 2, 0, 0, 16);
     coreGrad.addColorStop(0, CONFIG.colors.tungstenHot);
     coreGrad.addColorStop(0.55, CONFIG.colors.tungstenGold);
-    coreGrad.addColorStop(1, "rgba(233, 106, 28, 0.2)");
+    coreGrad.addColorStop(1, "rgba(233, 106, 28, 0.28)");
     ctx.fillStyle = coreGrad;
     ctx.beginPath();
-    ctx.arc(0, 0, 17, 0, Math.PI * 2);
+    ctx.arc(0, 0, 16, 0, Math.PI * 2);
     ctx.fill();
 
     ctx.restore();
@@ -1603,12 +1852,13 @@
   }
 
   function drawCapstenLink(ctx) {
-    const power = state.capsten.power;
+    const c = state.capsten;
     const p = state.player;
-    if (!p || power <= 0.02) return;
+    if (!c || !p || c.power <= 0.02) return;
 
-    const ax = CONFIG.capsten.x;
-    const ay = CONFIG.capsten.y;
+    const power = c.power;
+    const ax = c.x;
+    const ay = c.y;
     const bx = p.x + p.width * 0.5 - p.facing * 11;
     const by = p.y + 28;
     const mx = (ax + bx) * 0.5;
@@ -1835,12 +2085,18 @@
       state.player && state.player.isGrounded && state.player.standingPlatform
         ? state.player.standingPlatform.label
         : "AIRBORNE";
-    const capstenText = state.capsten.engaged ? "ENGAGED" : "STANDBY";
+    const capstenText = !state.capsten
+      ? "STANDBY"
+      : state.capsten.engaged
+      ? "ENGAGED"
+      : state.capsten.playerInRange
+      ? "IN RANGE"
+      : "OUT OF RANGE";
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = '600 12px ui-monospace, "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = state.capsten.engaged
+    ctx.fillStyle = state.capsten && state.capsten.engaged
       ? "rgba(255, 224, 132, 0.95)"
       : "rgba(230, 195, 122, 0.82)";
     ctx.fillText(
@@ -2039,7 +2295,6 @@
 
     state.loadProgress = 0;
     state.time = 0;
-    state.capstanAngle = 0;
     state.accumulator = 0;
     state.lastFrame = 0;
 

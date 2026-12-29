@@ -34,8 +34,10 @@
       groundDrag: 14, // smooth deceleration factor when stopping on ground
       airAccel: 1650, // responsive air steering px/s^2
       airDrag: 4.5, // gentle air momentum preservation
+      footInset: 5, // fair forgiving edge inset for platform landing/departure
       minX: 28, // Inside left structural steel I-beam column
       maxX: 1280 - 28, // Inside right structural steel I-beam column
+      minY: 34, // Below overhead steel ceiling gantry beam
     },
     colors: {
       // Futuristic industrial gunmetal, steel, brass, tungsten & cyan palette
@@ -190,19 +192,129 @@
   }
 
   /* ------------------------------------------------------------------------
-   * Scene Initialization Helpers (Platformer Environment Layout)
+   * Reusable Platform Factory & Scene Initialization Helpers
    * --------------------------------------------------------------------- */
+  function createPlatform(options) {
+    const x = Number(options.x) || 0;
+    const y = Number(options.y) || 0;
+    const w = Math.max(1, Number(options.w) || 100);
+    const h = Math.max(1, Number(options.h) || 20);
+    return {
+      id: options.id || `plat_${x}_${y}`,
+      label: options.label || String(options.type || "PLATFORM").toUpperCase(),
+      x,
+      y,
+      w,
+      h,
+      type: options.type || "catwalk",
+      support: options.support || "none",
+      oneWay: Boolean(options.oneWay),
+      get left() {
+        return this.x;
+      },
+      get right() {
+        return this.x + this.w;
+      },
+      get top() {
+        return this.y;
+      },
+      get bottom() {
+        return this.y + this.h;
+      },
+    };
+  }
+
   function createPlatforms() {
-    // Reusable platform definitions suitable for future 2D platformer collisions
+    // Standardized reusable platform objects for rendering and collision
     return [
-      { x: 0, y: CONFIG.floorY, w: CONFIG.virtualWidth, h: 84, type: "floor", support: "none" },
-      { x: 68, y: 508, w: 256, h: 24, type: "catwalk", support: "struts" },
-      { x: 956, y: 508, w: 256, h: 24, type: "catwalk", support: "struts" },
-      { x: 238, y: 392, w: 212, h: 22, type: "suspended", support: "cables" },
-      { x: 830, y: 392, w: 212, h: 22, type: "suspended", support: "cables" },
-      { x: 486, y: 336, w: 308, h: 26, type: "bridge", support: "pillars" },
-      { x: 56, y: 264, w: 184, h: 20, type: "ledge", support: "brackets" },
-      { x: 1040, y: 264, w: 184, h: 20, type: "ledge", support: "brackets" },
+      createPlatform({
+        id: "ground_floor",
+        label: "GROUND",
+        x: 0,
+        y: CONFIG.floorY,
+        w: CONFIG.virtualWidth,
+        h: 84,
+        type: "floor",
+        support: "none",
+        oneWay: false,
+      }),
+      createPlatform({
+        id: "catwalk_left",
+        label: "LEFT CATWALK",
+        x: 68,
+        y: 508,
+        w: 256,
+        h: 24,
+        type: "catwalk",
+        support: "struts",
+        oneWay: true,
+      }),
+      createPlatform({
+        id: "catwalk_right",
+        label: "RIGHT CATWALK",
+        x: 956,
+        y: 508,
+        w: 256,
+        h: 24,
+        type: "catwalk",
+        support: "struts",
+        oneWay: true,
+      }),
+      createPlatform({
+        id: "suspended_left",
+        label: "MID-LEFT DECK",
+        x: 238,
+        y: 392,
+        w: 212,
+        h: 22,
+        type: "suspended",
+        support: "cables",
+        oneWay: true,
+      }),
+      createPlatform({
+        id: "suspended_right",
+        label: "MID-RIGHT DECK",
+        x: 830,
+        y: 392,
+        w: 212,
+        h: 22,
+        type: "suspended",
+        support: "cables",
+        oneWay: true,
+      }),
+      createPlatform({
+        id: "capsten_bridge",
+        label: "CAPSTEN BRIDGE",
+        x: 486,
+        y: 336,
+        w: 308,
+        h: 26,
+        type: "bridge",
+        support: "pillars",
+        oneWay: true,
+      }),
+      createPlatform({
+        id: "ledge_left",
+        label: "UPPER-LEFT LEDGE",
+        x: 56,
+        y: 264,
+        w: 184,
+        h: 20,
+        type: "ledge",
+        support: "brackets",
+        oneWay: true,
+      }),
+      createPlatform({
+        id: "ledge_right",
+        label: "UPPER-RIGHT LEDGE",
+        x: 1040,
+        y: 264,
+        w: 184,
+        h: 20,
+        type: "ledge",
+        support: "brackets",
+        oneWay: true,
+      }),
     ];
   }
 
@@ -307,6 +419,7 @@
       vy: 0,
       speed,
       isGrounded: true,
+      standingPlatform: null,
       facing: 1, // 1 = right, -1 = left
       state: "idle", // "idle" | "running" | "jumping" | "falling"
       animTime: 0,
@@ -414,12 +527,113 @@
     }
   }
 
+  /* ------------------------------------------------------------------------
+   * Platform Collision Helpers (swept landing, solid walls, boundary clamps)
+   * --------------------------------------------------------------------- */
+  function getPlayerFootSpan(p) {
+    const inset = CONFIG.player.footInset;
+    return {
+      left: p.x + inset,
+      right: p.x + p.width - inset,
+    };
+  }
+
+  function overlapsHorizontally(aLeft, aRight, bLeft, bRight) {
+    return aRight > bLeft && aLeft < bRight;
+  }
+
+  function resolveHorizontalCollisions(p, prevLeft, prevRight) {
+    const minX = CONFIG.player.minX;
+    const maxX = CONFIG.player.maxX - p.width;
+
+    // Chamber side wall boundaries
+    if (p.x < minX) {
+      p.x = minX;
+      p.vx = 0;
+    } else if (p.x > maxX) {
+      p.x = maxX;
+      p.vx = 0;
+    }
+
+    // Solid (non-one-way) elevated platform side collision prevention
+    const pTop = p.y + 4;
+    const pBottom = p.y + p.height - 4;
+    for (const plat of state.platforms) {
+      if (plat.oneWay || plat.type === "floor") continue;
+      if (pBottom <= plat.top || pTop >= plat.bottom) continue;
+
+      if (p.vx > 0 && prevRight <= plat.left && p.x + p.width > plat.left) {
+        p.x = plat.left - p.width;
+        p.vx = 0;
+      } else if (p.vx < 0 && prevLeft >= plat.right && p.x < plat.right) {
+        p.x = plat.right;
+        p.vx = 0;
+      }
+    }
+  }
+
+  function resolveVerticalCollisions(p, prevBottom, wasGrounded, prevPlatform) {
+    // Overhead ceiling boundary (below steel gantry beam)
+    if (p.y < CONFIG.player.minY) {
+      p.y = CONFIG.player.minY;
+      if (p.vy < 0) p.vy = 0;
+    }
+
+    const nextBottom = p.y + p.height;
+    const span = getPlayerFootSpan(p);
+    let landedPlatform = null;
+
+    if (p.vy >= 0) {
+      for (const plat of state.platforms) {
+        if (!overlapsHorizontally(span.left, span.right, plat.left, plat.right)) continue;
+
+        // Swept top-surface detection prevents tunneling through thin platforms
+        const crossedTop = prevBottom <= plat.top + 6 && nextBottom >= plat.top;
+        // Maintain stable ground contact when running across the same platform
+        const stayedOnSame =
+          wasGrounded &&
+          prevPlatform &&
+          prevPlatform.id === plat.id &&
+          Math.abs(nextBottom - plat.top) <= 10;
+
+        if (crossedTop || stayedOnSame) {
+          if (!landedPlatform || plat.top < landedPlatform.top) {
+            landedPlatform = plat;
+          }
+        }
+      }
+    }
+
+    // Hard safety fallback at the main steel floor so the player can never fall out
+    if (!landedPlatform && nextBottom >= CONFIG.floorY) {
+      landedPlatform =
+        state.platforms.find((plat) => plat.type === "floor") || {
+          id: "ground_floor",
+          label: "GROUND",
+          top: CONFIG.floorY,
+        };
+    }
+
+    if (landedPlatform) {
+      p.y = landedPlatform.top - p.height;
+      if (!wasGrounded && p.vy > 140) {
+        spawnFootBurst(p.x + p.width * 0.5, landedPlatform.top, 8, 120, 42);
+      }
+      p.vy = 0;
+      p.isGrounded = true;
+      p.standingPlatform = landedPlatform;
+    } else {
+      p.isGrounded = false;
+      p.standingPlatform = null;
+    }
+  }
+
   function findSupportBelow(centerX, footY) {
     let closestY = CONFIG.floorY;
     for (const plat of state.platforms) {
-      if (centerX >= plat.x - 10 && centerX <= plat.x + plat.w + 10) {
-        if (plat.y >= footY - 4 && plat.y < closestY) {
-          closestY = plat.y;
+      if (centerX >= plat.left - 8 && centerX <= plat.right + 8) {
+        if (plat.top >= footY - 4 && plat.top < closestY) {
+          closestY = plat.top;
         }
       }
     }
@@ -473,60 +687,24 @@
     if (state.mode === "standby" && state.keys.jumpQueued && p.isGrounded) {
       p.vy = -CONFIG.physics.jumpStrength;
       p.isGrounded = false;
+      p.standingPlatform = null;
       spawnFootBurst(p.x + p.width * 0.5, p.y + p.height, 6, 95, 36);
     }
     state.keys.jumpQueued = false;
 
-    // 4. Horizontal integration & chamber wall boundary clamping
+    // 4. Horizontal integration, side wall collisions & chamber boundary clamping
+    const prevLeft = p.x;
+    const prevRight = p.x + p.width;
     p.x += p.vx * dt;
-    const minX = CONFIG.player.minX;
-    const maxX = CONFIG.player.maxX - p.width;
-    if (p.x < minX) {
-      p.x = minX;
-      p.vx = 0;
-    } else if (p.x > maxX) {
-      p.x = maxX;
-      p.vx = 0;
-    }
+    resolveHorizontalCollisions(p, prevLeft, prevRight);
 
-    // 5. Gravity & vertical velocity integration
+    // 5. Gravity, vertical velocity integration & swept platform collision resolution
     const prevBottom = p.y + p.height;
     const wasGrounded = p.isGrounded;
+    const prevPlatform = p.standingPlatform;
     p.vy = Math.min(CONFIG.physics.maxFallSpeed, p.vy + CONFIG.physics.gravity * dt);
     p.y += p.vy * dt;
-    const nextBottom = p.y + p.height;
-
-    // 6. Ground & metallic platform top-surface collision detection
-    let landedY = null;
-    if (p.vy >= 0) {
-      for (const plat of state.platforms) {
-        const overlapX = p.x + p.width - 4 > plat.x && p.x + 4 < plat.x + plat.w;
-        if (!overlapX) continue;
-
-        const crossedTop = prevBottom <= plat.y + 6 && nextBottom >= plat.y;
-        if (crossedTop) {
-          if (landedY === null || plat.y < landedY) {
-            landedY = plat.y;
-          }
-        }
-      }
-    }
-
-    // Safety fallback floor clamp
-    if (landedY === null && nextBottom >= CONFIG.floorY) {
-      landedY = CONFIG.floorY;
-    }
-
-    if (landedY !== null) {
-      p.y = landedY - p.height;
-      if (!wasGrounded && p.vy > 140) {
-        spawnFootBurst(p.x + p.width * 0.5, landedY, 8, 120, 42);
-      }
-      p.vy = 0;
-      p.isGrounded = true;
-    } else {
-      p.isGrounded = false;
-    }
+    resolveVerticalCollisions(p, prevBottom, wasGrounded, prevPlatform);
 
     // 7. Visual state & animation timing
     if (!p.isGrounded) {
@@ -1284,8 +1462,17 @@
         ctx.fillRect(p.x, p.y, p.w, p.h);
 
         // Crisp high-contrast walkable top plate for 2D platformer readability
-        ctx.fillStyle = p.type === "bridge" ? "#e5c278" : "#9db3c6";
-        ctx.fillRect(p.x, p.y, p.w, 3.5);
+        const isActive =
+          state.player &&
+          state.player.isGrounded &&
+          state.player.standingPlatform &&
+          state.player.standingPlatform.id === p.id;
+        ctx.fillStyle = isActive
+          ? "#fff0b8"
+          : p.type === "bridge"
+          ? "#e5c278"
+          : "#9db3c6";
+        ctx.fillRect(p.x, p.y, p.w, isActive ? 4 : 3.5);
 
         // Subtle industrial hazard stripes on platform ends
         ctx.fillStyle = CONFIG.colors.hazard;
@@ -1644,16 +1831,20 @@
     const cx = CONFIG.virtualWidth * 0.5;
     const cy = 682;
     const statusText = state.player ? state.player.state.toUpperCase() : "IDLE";
+    const surfaceText =
+      state.player && state.player.isGrounded && state.player.standingPlatform
+        ? state.player.standingPlatform.label
+        : "AIRBORNE";
     const capstenText = state.capsten.engaged ? "ENGAGED" : "STANDBY";
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = '600 12.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
+    ctx.font = '600 12px ui-monospace, "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = state.capsten.engaged
       ? "rgba(255, 224, 132, 0.95)"
       : "rgba(230, 195, 122, 0.82)";
     ctx.fillText(
-      `MOVE: A/D OR ←/→  |  JUMP: SPACE / ↑  |  CAPSTEN: F (${capstenText})  |  STATE: ${statusText}`,
+      `MOVE: A/D ←/→  |  JUMP: SPACE/↑  |  CAPSTEN: F (${capstenText})  |  SURFACE: ${surfaceText}  |  ${statusText}`,
       cx,
       cy
     );

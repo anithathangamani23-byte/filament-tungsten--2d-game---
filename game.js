@@ -17,6 +17,13 @@
     loadingDuration: 2.2, // seconds
     particleCount: 54,
     steamCount: 28,
+    player: {
+      width: 40,
+      height: 64,
+      speed: 290,
+      minX: 28, // Inside left structural steel I-beam column
+      maxX: 1280 - 28, // Inside right structural steel I-beam column
+    },
     colors: {
       // Futuristic industrial gunmetal, steel, brass, tungsten & cyan palette
       bgInner: "#16202b",
@@ -71,6 +78,12 @@
     offsetX: 0,
     offsetY: 0,
     capstanAngle: 0,
+    keys: {
+      left: false,
+      right: false,
+    },
+    player: null,
+    playerDust: [],
     platforms: [],
     pipes: [],
     lamps: [],
@@ -263,6 +276,22 @@
     return particles;
   }
 
+  function createPlayer() {
+    const { width, height, speed } = CONFIG.player;
+    return {
+      x: (CONFIG.virtualWidth - width) * 0.5,
+      y: CONFIG.floorY - height,
+      width,
+      height,
+      vx: 0,
+      speed,
+      facing: 1, // 1 = right, -1 = left
+      state: "idle", // "idle" | "running"
+      animTime: 0,
+      dustTimer: 0,
+    };
+  }
+
   function initLaboratoryElements() {
     state.platforms = createPlatforms();
     state.pipes = createPipes();
@@ -271,6 +300,8 @@
     state.tubes = createVacuumTubes();
     state.steam = createSteamPlumes();
     state.particles = createLabParticles();
+    state.player = createPlayer();
+    state.playerDust = [];
   }
 
   /* ------------------------------------------------------------------------
@@ -278,6 +309,9 @@
    * --------------------------------------------------------------------- */
   function setMode(nextMode) {
     state.mode = nextMode;
+    if (nextMode !== "standby") {
+      resetInput();
+    }
     if (dom.loadingScreen) {
       dom.loadingScreen.classList.toggle("hidden", nextMode !== "loading");
     }
@@ -343,6 +377,73 @@
     }
   }
 
+  function updatePlayer(dt) {
+    const p = state.player;
+    if (!p) return;
+
+    let moveDir = 0;
+    if (state.mode === "standby") {
+      if (state.keys.left) moveDir -= 1;
+      if (state.keys.right) moveDir += 1;
+    }
+
+    p.vx = moveDir * p.speed;
+
+    if (moveDir !== 0) {
+      p.facing = moveDir;
+      p.state = "running";
+      p.x += p.vx * dt;
+      p.animTime += dt * 11;
+
+      // Subtle warm spark/dust puffs kicked up behind running boots
+      p.dustTimer -= dt;
+      if (p.dustTimer <= 0) {
+        p.dustTimer = 0.08;
+        state.playerDust.push({
+          x: p.x + p.width * 0.5 - p.facing * 10 + (Math.random() - 0.5) * 6,
+          y: CONFIG.floorY - 3,
+          vx: -p.facing * (28 + Math.random() * 32),
+          vy: -16 - Math.random() * 24,
+          radius: 2.2 + Math.random() * 2.4,
+          life: 0.34,
+          maxLife: 0.34,
+          isSpark: Math.random() > 0.55,
+        });
+      }
+    } else {
+      p.state = "idle";
+      p.animTime += dt * 2.6;
+      p.dustTimer = 0;
+    }
+
+    // Clamp player strictly inside the laboratory boundaries
+    const minX = CONFIG.player.minX;
+    const maxX = CONFIG.player.maxX - p.width;
+    if (p.x < minX) {
+      p.x = minX;
+      p.vx = 0;
+    } else if (p.x > maxX) {
+      p.x = maxX;
+      p.vx = 0;
+    }
+
+    // Keep player grounded on the laboratory deck floor
+    p.y = CONFIG.floorY - p.height;
+
+    // Update running dust/spark particles
+    for (let i = state.playerDust.length - 1; i >= 0; i--) {
+      const d = state.playerDust[i];
+      d.life -= dt;
+      if (d.life <= 0) {
+        state.playerDust.splice(i, 1);
+        continue;
+      }
+      d.x += d.vx * dt;
+      d.y += d.vy * dt;
+      d.vy += 45 * dt;
+    }
+  }
+
   function update(dt) {
     if (!Number.isFinite(dt) || dt <= 0) return;
 
@@ -350,6 +451,7 @@
     state.capstanAngle += dt * (state.mode === "standby" ? 0.55 : 0.32);
     updateLoadingProgress(dt);
     updateSteam(dt);
+    updatePlayer(dt);
     updateParticles(dt);
   }
 
@@ -1154,17 +1256,221 @@
     ctx.restore();
   }
 
+  function drawPlayerDust(ctx) {
+    if (!state.playerDust.length) return;
+    ctx.save();
+    for (const d of state.playerDust) {
+      const alpha = Math.max(0, d.life / d.maxLife);
+      ctx.globalAlpha = alpha * (d.isSpark ? 0.85 : 0.45);
+      ctx.fillStyle = d.isSpark ? CONFIG.colors.tungstenGold : "#a6bacb";
+      ctx.beginPath();
+      ctx.arc(d.x, d.y, d.radius * (0.45 + 0.55 * alpha), 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function roundRectPath(ctx, x, y, w, h, r) {
+    if (typeof ctx.roundRect === "function") {
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, r);
+      return;
+    }
+    const rr = Math.min(r, w * 0.5, h * 0.5);
+    ctx.beginPath();
+    ctx.moveTo(x + rr, y);
+    ctx.arcTo(x + w, y, x + w, y + h, rr);
+    ctx.arcTo(x + w, y + h, x, y + h, rr);
+    ctx.arcTo(x, y + h, x, y, rr);
+    ctx.arcTo(x, y, x + w, y, rr);
+    ctx.closePath();
+  }
+
+  function drawPlayer(ctx) {
+    const p = state.player;
+    if (!p) return;
+
+    const isRunning = p.state === "running";
+    const centerX = p.x + p.width * 0.5;
+    const footY = p.y + p.height;
+
+    // Animation offsets for distinct idle vs running visual states
+    const stride = isRunning ? Math.sin(p.animTime) : 0;
+    const bob = isRunning
+      ? Math.abs(Math.sin(p.animTime)) * 4.5
+      : Math.sin(p.animTime) * 2.2;
+    const lean = isRunning ? 0.14 : 0;
+    const armSwing = isRunning ? stride * 0.72 : Math.sin(p.animTime * 0.9) * 0.08;
+    const glowPulse = isRunning
+      ? 0.92 + Math.sin(p.animTime * 1.4) * 0.08
+      : 0.78 + Math.sin(p.animTime * 1.1) * 0.12;
+
+    // Grounded contact shadow on the metallic deck
+    ctx.save();
+    const shadowW = isRunning ? 22 + Math.abs(stride) * 4 : 20;
+    ctx.fillStyle = "rgba(0, 0, 0, 0.45)";
+    ctx.beginPath();
+    ctx.ellipse(centerX, footY + 1, shadowW, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Soft ambient tungsten glow around the player
+    ctx.save();
+    ctx.globalCompositeOperation = "lighter";
+    const halo = ctx.createRadialGradient(
+      centerX + p.facing * 4,
+      p.y + 18 - bob,
+      4,
+      centerX + p.facing * 4,
+      p.y + 18 - bob,
+      58
+    );
+    halo.addColorStop(0, `rgba(255, 198, 86, ${0.24 * glowPulse})`);
+    halo.addColorStop(1, "rgba(0, 0, 0, 0)");
+    ctx.fillStyle = halo;
+    ctx.beginPath();
+    ctx.arc(centerX + p.facing * 4, p.y + 18 - bob, 58, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.save();
+    ctx.translate(centerX, footY);
+    // Flip horizontally to match player facing direction (1 = right, -1 = left)
+    ctx.scale(p.facing, 1);
+
+    // Back leg
+    drawPlayerLeg(ctx, isRunning ? -stride * 0.68 : 0, -1, "#1e2934", "#5c401a");
+    // Front leg
+    drawPlayerLeg(ctx, isRunning ? stride * 0.68 : 0, 1, "#354656", "#b38945");
+
+    // Torso, backpack, head & arms with subtle lean + breathing bob
+    ctx.save();
+    ctx.translate(0, -bob);
+    ctx.rotate(lean);
+
+    // Back arm (behind torso)
+    drawPlayerArm(ctx, -armSwing, "#22303c", "#8f692f");
+
+    // Mini glowing vacuum-tube backpack mounted on rear
+    ctx.fillStyle = "#1b2631";
+    ctx.fillRect(-16, -42, 9, 22);
+    ctx.strokeStyle = CONFIG.colors.brassMid;
+    ctx.lineWidth = 1.2;
+    ctx.strokeRect(-16, -42, 9, 22);
+    ctx.fillStyle = `rgba(255, 196, 78, ${0.88 * glowPulse})`;
+    ctx.fillRect(-14, -39, 5, 15);
+
+    // Anodized steel torso
+    const torsoGrad = ctx.createLinearGradient(-10, -44, 10, -18);
+    torsoGrad.addColorStop(0, "#4b5f72");
+    torsoGrad.addColorStop(0.55, "#2b3947");
+    torsoGrad.addColorStop(1, "#172029");
+    ctx.fillStyle = torsoGrad;
+    roundRectPath(ctx, -10, -43, 20, 26, 5);
+    ctx.fill();
+    ctx.strokeStyle = "#8aa0b5";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Brass collar ring
+    ctx.fillStyle = CONFIG.colors.brassBright;
+    ctx.fillRect(-8, -45, 16, 4);
+
+    // Small diagnostic cyan chest LED
+    ctx.fillStyle = isRunning ? "#7ff2ff" : CONFIG.colors.cyan;
+    ctx.beginPath();
+    ctx.arc(4, -32, 2.6, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Glowing tungsten glass dome head
+    ctx.save();
+    ctx.translate(1, -55);
+
+    // Outer glass bulb helmet
+    const domeGrad = ctx.createRadialGradient(-3, -4, 2, 0, 0, 12.5);
+    domeGrad.addColorStop(0, "#3a4d5e");
+    domeGrad.addColorStop(0.65, "#18232d");
+    domeGrad.addColorStop(1, "#0f171f");
+    ctx.fillStyle = domeGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, 12, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = CONFIG.colors.brassBright;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+
+    // Directional glowing tungsten visor pointing forward
+    ctx.fillStyle = `rgba(255, 210, 102, ${glowPulse})`;
+    roundRectPath(ctx, -1, -4.5, 11.5, 8.5, 3.5);
+    ctx.fill();
+
+    // Bright hot filament bar inside visor
+    ctx.fillStyle = CONFIG.colors.tungstenHot;
+    ctx.fillRect(1.5, -1.6, 7.2, 2.8);
+
+    // Tiny glass dome specular highlight
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.35)";
+    ctx.lineWidth = 1.6;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(-2.5, -2.5, 7, Math.PI * 1.05, Math.PI * 1.55);
+    ctx.stroke();
+    ctx.restore();
+
+    // Front arm
+    drawPlayerArm(ctx, armSwing, "#3c4f61", "#d6ad60");
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawPlayerLeg(ctx, angle, offsetDir, steelColor, bootColor) {
+    ctx.save();
+    ctx.translate(offsetDir * 3.5, -19);
+    ctx.rotate(angle);
+
+    // Leg strut
+    ctx.fillStyle = steelColor;
+    ctx.fillRect(-3.2, 0, 6.4, 15);
+
+    // Brass-trimmed laboratory boot oriented forward
+    ctx.fillStyle = bootColor;
+    roundRectPath(ctx, -3.5, 13, 10, 6, 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPlayerArm(ctx, angle, steelColor, cuffColor) {
+    ctx.save();
+    ctx.translate(0, -39);
+    ctx.rotate(angle);
+
+    ctx.fillStyle = steelColor;
+    ctx.fillRect(-2.8, 0, 5.6, 14);
+    ctx.fillStyle = cuffColor;
+    ctx.beginPath();
+    ctx.arc(0, 15, 3.1, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
   function drawStandbyReadout(ctx) {
     if (state.mode !== "standby") return;
 
     const cx = CONFIG.virtualWidth * 0.5;
     const cy = 682;
+    const statusText = state.player ? state.player.state.toUpperCase() : "IDLE";
+    const facingText = state.player && state.player.facing < 0 ? "LEFT" : "RIGHT";
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
     ctx.font = '600 13px ui-monospace, "Cascadia Mono", Consolas, monospace';
-    ctx.fillStyle = "rgba(230, 195, 122, 0.78)";
-    ctx.fillText("PLATFORMER ENVIRONMENT READY — AWAITING PLAYER & GAMEPLAY SYSTEMS", cx, cy);
+    ctx.fillStyle = "rgba(230, 195, 122, 0.82)";
+    ctx.fillText(
+      `MOVE: A / D  OR  ← / →   |   STATE: ${statusText}   |   FACING: ${facingText}`,
+      cx,
+      cy
+    );
     ctx.restore();
   }
 
@@ -1199,6 +1505,8 @@
     drawHangingLamps(ctx);
     drawSteamPlumes(ctx);
     drawPlatforms(ctx);
+    drawPlayerDust(ctx);
+    drawPlayer(ctx);
     drawAtmosphericLighting(ctx);
     drawParticles(ctx);
     drawStandbyReadout(ctx);
@@ -1253,9 +1561,40 @@
     }
   }
 
+  function resetInput() {
+    state.keys.left = false;
+    state.keys.right = false;
+  }
+
+  function setMovementKey(event, isDown) {
+    const code = event.code || "";
+    const key = typeof event.key === "string" ? event.key.toLowerCase() : "";
+
+    if (code === "ArrowLeft" || code === "KeyA" || key === "arrowleft" || key === "a") {
+      if (event.cancelable) event.preventDefault();
+      state.keys.left = isDown;
+    } else if (code === "ArrowRight" || code === "KeyD" || key === "arrowright" || key === "d") {
+      if (event.cancelable) event.preventDefault();
+      state.keys.right = isDown;
+    }
+  }
+
+  function handleKeyDown(event) {
+    setMovementKey(event, true);
+  }
+
+  function handleKeyUp(event) {
+    setMovementKey(event, false);
+  }
+
+  function handleWindowBlur() {
+    resetInput();
+  }
+
   function handleVisibilityChange() {
-    // Prevent a large deltaTime jump when returning to the browser tab
+    // Prevent stuck keys or a large deltaTime jump when returning to the browser tab
     if (document.hidden) {
+      resetInput();
       state.lastFrame = 0;
       state.accumulator = 0;
     } else {
@@ -1269,6 +1608,9 @@
 
     window.addEventListener("resize", resizeCanvas);
     window.addEventListener("orientationchange", resizeCanvas);
+    window.addEventListener("keydown", handleKeyDown);
+    window.addEventListener("keyup", handleKeyUp);
+    window.addEventListener("blur", handleWindowBlur);
     document.addEventListener("visibilitychange", handleVisibilityChange);
 
     if (typeof ResizeObserver !== "undefined" && dom.canvas && dom.canvas.parentElement) {

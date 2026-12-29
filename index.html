@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Tungsten Glow Capsten</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="lab-shell">
+    <!-- Main responsive HTML5 Canvas -->
+    <canvas id="game-canvas" aria-label="Tungsten Glow Capsten vacuum tube laboratory canvas"></canvas>
+
+    <!-- Minimal laboratory frame header (shown after entering standby view) -->
+    <header id="lab-hud" class="lab-hud hidden" aria-live="polite">
+      <div class="hud-badge">
+        <span class="status-dot"></span>
+        <span class="hud-title">TUNGSTEN GLOW CAPSTEN</span>
+      </div>
+      <div class="hud-actions">
+        <span class="hud-status">CHAMBER: <strong id="chamber-status">STANDBY</strong></span>
+        <button id="btn-back-title" class="lab-btn lab-btn-small" type="button">TITLE</button>
+      </div>
+    </header>
+
+    <!-- Basic Loading Screen -->
+    <section id="loading-screen" class="overlay" aria-live="polite">
+      <div class="lab-panel loading-panel">
+        <div class="panel-eyebrow">VACUUM LAB // UNIT 07</div>
+        <h1 class="game-title">
+          <span class="title-primary">Tungsten Glow</span>
+          <span class="title-secondary">Capsten</span>
+        </h1>
+
+        <div class="loader-tube" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="loader-bar-wrap">
+          <div id="loader-fill" class="loader-fill"></div>
+        </div>
+
+        <div class="loader-meta">
+          <span id="loader-status">Initializing vacuum chamber...</span>
+          <span id="loader-percent">0%</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Title Screen (shown after loading finishes) -->
+    <section id="title-screen" class="overlay hidden">
+      <div class="lab-panel title-panel">
+        <div class="panel-eyebrow">FUTURISTIC VACUUM TUBE LABORATORY</div>
+        <h1 class="game-title">
+          <span class="title-primary">Tungsten Glow</span>
+          <span class="title-secondary">Capsten</span>
+        </h1>
+        <p class="panel-description">
+          Chamber initialized and tungsten filaments stabilized. Core laboratory canvas ready for gameplay modules.
+        </p>
+
+        <div class="spec-row">
+          <span class="spec-chip">VACUUM: <strong>1.4×10⁻⁶ Torr</strong></span>
+          <span class="spec-chip">FILAMENT: <strong>2,700 K</strong></span>
+        </div>
+
+        <button id="btn-start" class="lab-btn lab-btn-primary" type="button">
+          ENTER CHAMBER
+        </button>
+      </div>
+    </section>
+  </div>
+
+  <script src="game.js"></script>
+</body>
+</html>

@@ -112,6 +112,39 @@ body {
   color: var(--lab-cyan);
 }
 
+.hud-capsten {
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(158, 176, 192, 0.22);
+  background: rgba(8, 13, 18, 0.55);
+  transition: border-color 180ms ease, background 180ms ease, box-shadow 180ms ease;
+}
+
+.hud-capsten strong {
+  color: var(--text-muted);
+}
+
+.hud-capsten.in-range {
+  border-color: rgba(92, 224, 245, 0.58);
+  background: rgba(14, 34, 44, 0.72);
+  box-shadow: 0 0 12px rgba(92, 224, 245, 0.22);
+}
+
+.hud-capsten.in-range strong {
+  color: #8ceeff;
+}
+
+.hud-capsten.active {
+  border-color: rgba(255, 200, 88, 0.78);
+  background: rgba(48, 30, 12, 0.8);
+  box-shadow: 0 0 16px rgba(255, 190, 72, 0.38);
+}
+
+.hud-capsten.active strong {
+  color: #ffe49c;
+  text-shadow: 0 0 8px rgba(255, 190, 72, 0.7);
+}
+
 /* Centered overlays (Loading & Title) */
 .overlay {
   position: absolute;

@@ -30,6 +30,22 @@
       interactionRadius: 175,
       baseRotationSpeed: 0.42,
       engagedRotationSpeed: 4.1,
+      ratchetToothCount: 16,
+      ratchetClickRate: 3.6, // mechanical clicks per second while pulling
+      pullPerClick: 16, // pixels of chain hauled in per ratchet tooth click
+    },
+    chain: {
+      minLength: 96, // retracted just beneath the Capsten bridge (y ~ 370)
+      maxLength: 312, // extended cleanly above the steel floor (y ~ 586)
+      restLength: 248, // neutral hanging length in the central bay (y ~ 522)
+      payoutSpeed: 30, // controlled damped payout when pawl releases
+      lockHoldDuration: 0.65, // brief mechanical pawl hold after releasing F
+      linkPitch: 12, // center-to-center spacing between adjacent chain links
+      linkLength: 16,
+      linkWidth: 10,
+      maxSwayAngle: 0.14, // strict physical clamp (~8 deg) - no wild whipping
+      swayGravity: 26,
+      swayDamping: 5.8,
     },
     player: {
       width: 40,
@@ -98,12 +114,15 @@
     offsetX: 0,
     offsetY: 0,
     capsten: null,
+    chain: null,
     keys: {
       left: false,
       right: false,
       jumpHeld: false,
       jumpQueued: false,
-      capsten: false,
+      capsten: false, // F held for manual ratchet boost
+      activateQueued: false, // E pressed to activate when in range
+      releaseQueued: false, // H pressed to release active Capsten
     },
     player: null,
     playerDust: [],
@@ -123,6 +142,9 @@
     dom.canvas = document.getElementById("game-canvas");
     dom.ctx = dom.canvas ? dom.canvas.getContext("2d") : null;
     dom.labHud = document.getElementById("lab-hud");
+    dom.capstenHudBadge = document.getElementById("capsten-hud-badge");
+    dom.capstenStatus = document.getElementById("capsten-status");
+    dom.chamberStatus = document.getElementById("chamber-status");
     dom.loadingScreen = document.getElementById("loading-screen");
     dom.titleScreen = document.getElementById("title-screen");
     dom.loaderBarWrap = document.getElementById("loader-bar-wrap");
@@ -421,12 +443,83 @@
       drumAngle: 0, // inner wound tungsten drum rotation (radians)
       rotationSpeed: c.baseRotationSpeed,
       playerInRange: false,
+      activated: false, // latched ON with E inside valid range, released with H or leaving range
       engaged: false,
       power: 0, // smooth 0 -> 1 energy ramp
+      lastHudKey: "",
       glowIntensity: 0.72,
       pulsePhase: 0,
       distanceToPlayer: Infinity,
       sparkTimer: 0,
+      ratchetPhase: 0, // 0 -> 1 builds up to next mechanical click
+      ratchetNotch: 0,
+      pawlKick: 0, // 0 -> 1 springy lever recoil on click
+      clickFlash: 0, // visual ring pulse on each ratchet notch
+      lockTimer: 0, // holds position briefly after releasing F
+    };
+  }
+
+  function createAnchorChain(capsten) {
+    const cfg = CONFIG.chain;
+    const anchorX = capsten ? capsten.x : CONFIG.capsten.x;
+    const anchorY = (capsten ? capsten.y : CONFIG.capsten.y) + CONFIG.capsten.drumRadius - 4;
+    const length = cfg.restLength;
+    return {
+      anchorX,
+      anchorY,
+      endX: anchorX,
+      endY: anchorY + length,
+      length,
+      targetLength: length,
+      minLength: cfg.minLength,
+      maxLength: cfg.maxLength,
+      restLength: cfg.restLength,
+      linkPitch: cfg.linkPitch,
+      linkLength: cfg.linkLength,
+      linkWidth: cfg.linkWidth,
+      tension: 0, // 0 -> 1 normalized pull tension
+      loadTension: 0, // external load hook (0 -> 1) ready for barge integration
+      swayAngle: 0,
+      swayVel: 0,
+      maxSwayAngle: cfg.maxSwayAngle,
+      effectiveSway: 0,
+      stretchOffset: 0, // tiny clamped elastic tug during ratchet clicks
+      isHauling: false,
+      isLocked: true,
+      attachedBarge: null, // future barge object slot
+    };
+  }
+
+  function attachBargeToChain(barge) {
+    const ch = state.chain;
+    if (!ch || !barge) return false;
+    ch.attachedBarge = barge;
+    const mass = Number.isFinite(barge.mass) ? barge.mass : 1;
+    ch.loadTension = Math.max(0.15, Math.min(0.65, mass * 0.28));
+    return true;
+  }
+
+  function detachBargeFromChain() {
+    const ch = state.chain;
+    if (!ch) return;
+    ch.attachedBarge = null;
+    ch.loadTension = 0;
+  }
+
+  function getChainAnchorPoint() {
+    const ch = state.chain;
+    if (!ch) return null;
+    return {
+      x: ch.endX,
+      y: ch.endY,
+      length: ch.length,
+      minLength: ch.minLength,
+      maxLength: ch.maxLength,
+      tension: ch.tension,
+      swayAngle: ch.effectiveSway,
+      isRetracted: ch.length <= ch.minLength + 1,
+      isExtended: ch.length >= ch.maxLength - 1,
+      hasBarge: Boolean(ch.attachedBarge),
     };
   }
 
@@ -458,6 +551,7 @@
     state.steam = createSteamPlumes();
     state.particles = createLabParticles();
     state.capsten = createCapsten();
+    state.chain = createAnchorChain(state.capsten);
     state.player = createPlayer();
     state.playerDust = [];
   }
@@ -663,8 +757,143 @@
     return closestY;
   }
 
+  function triggerRatchetClick(c, ch) {
+    const toothStep = (Math.PI * 2) / CONFIG.capsten.ratchetToothCount;
+    c.ratchetNotch = (c.ratchetNotch + 1) % CONFIG.capsten.ratchetToothCount;
+    c.angle += toothStep;
+    c.drumAngle -= toothStep * 1.35;
+    c.pawlKick = 1;
+    c.clickFlash = 1;
+
+    // Haul chain upward by one mechanical ratchet click (clamped cleanly)
+    const nextTarget = Math.max(ch.minLength, ch.targetLength - CONFIG.capsten.pullPerClick);
+    const pulled = nextTarget < ch.targetLength;
+    ch.targetLength = nextTarget;
+
+    // Crisp tug impulse on tension and tiny bounded sway kick
+    ch.tension = Math.min(1, ch.tension + (pulled ? 0.24 : 0.12));
+    ch.stretchOffset = Math.min(3.5, ch.stretchOffset + (pulled ? 2.2 : 1.0));
+    ch.swayVel += (Math.random() - 0.5) * 0.22;
+
+    // Mechanical spark burst right at the ratchet pawl tooth contact point
+    const pawlAngle = -Math.PI * 0.25;
+    const sx = c.x + Math.cos(pawlAngle) * (c.outerRadius + 2);
+    const sy = c.y + Math.sin(pawlAngle) * (c.outerRadius + 2);
+    for (let i = 0; i < 6; i++) {
+      const a = pawlAngle + (Math.random() - 0.5) * 1.3;
+      const spd = 45 + Math.random() * 85;
+      state.playerDust.push({
+        x: sx,
+        y: sy,
+        vx: Math.cos(a) * spd,
+        vy: Math.sin(a) * spd - 20,
+        radius: 1.8 + Math.random() * 2.0,
+        life: 0.22 + Math.random() * 0.16,
+        maxLife: 0.38,
+        isSpark: true,
+      });
+    }
+  }
+
+  function updateAnchorChain(dt, c) {
+    const ch = state.chain;
+    if (!ch || !c) return;
+
+    const cfg = CONFIG.chain;
+    ch.anchorX = c.x;
+    ch.anchorY = c.y + c.drumRadius - 4;
+
+    if (c.engaged) {
+      ch.isHauling = true;
+      ch.isLocked = false;
+      c.lockTimer = cfg.lockHoldDuration;
+    } else {
+      ch.isHauling = false;
+      if (c.lockTimer > 0) {
+        c.lockTimer = Math.max(0, c.lockTimer - dt);
+        ch.isLocked = true;
+      } else {
+        ch.isLocked = false;
+        // Controlled damped payout back toward resting length (or load limit)
+        const targetRest = ch.attachedBarge ? ch.maxLength - 18 : ch.restLength;
+        if (ch.targetLength < targetRest) {
+          ch.targetLength = Math.min(targetRest, ch.targetLength + cfg.payoutSpeed * dt);
+          // Reverse drum smoothly while paying out slack
+          const payoutStep = cfg.payoutSpeed * dt * 0.014;
+          c.angle -= payoutStep;
+          c.drumAngle += payoutStep * 1.35;
+        }
+      }
+    }
+
+    // Smoothly approach targetLength with no snapping or overshoot
+    const diff = ch.targetLength - ch.length;
+    ch.length += diff * Math.min(1, dt * 11);
+    ch.length = Math.max(ch.minLength, Math.min(ch.maxLength, ch.length));
+
+    // Calculate physical normalized tension (pull + height strain + future barge load)
+    const retractRatio =
+      1 - (ch.length - ch.minLength) / Math.max(1, ch.maxLength - ch.minLength);
+    const targetTension = Math.min(
+      1,
+      ch.loadTension +
+        (c.engaged ? 0.52 + retractRatio * 0.42 : ch.isLocked ? retractRatio * 0.35 : retractRatio * 0.14)
+    );
+    ch.tension += (targetTension - ch.tension) * Math.min(1, dt * 4.8);
+    ch.stretchOffset *= Math.exp(-16 * dt);
+
+    // Subtle damped pendulum sway (straightens cleanly under high tension)
+    const restSway = Math.sin(state.time * 1.15) * 0.012 * (1 - ch.tension * 0.7);
+    const swayAccel =
+      -cfg.swayGravity * (ch.swayAngle - restSway) - cfg.swayDamping * ch.swayVel;
+    ch.swayVel += swayAccel * dt;
+    ch.swayAngle += ch.swayVel * dt;
+    ch.swayAngle = Math.max(-ch.maxSwayAngle, Math.min(ch.maxSwayAngle, ch.swayAngle));
+    ch.effectiveSway = ch.swayAngle * (1 - ch.tension * 0.85);
+
+    // Apply subtle sway only below the bridge fairlead (y = 362) so chain never clips deck
+    const fairleadY = 362;
+    const freeLen = Math.max(0, ch.anchorY + ch.length - fairleadY);
+    ch.endX = ch.anchorX + Math.sin(ch.effectiveSway) * freeLen;
+    ch.endY = Math.min(
+      CONFIG.floorY - 22,
+      fairleadY + Math.cos(ch.effectiveSway) * freeLen - ch.stretchOffset
+    );
+  }
+
+  function updateCapstenHud(c) {
+    if (!dom.capstenHudBadge || !dom.capstenStatus || !c) return;
+
+    let label = "STANDBY";
+    let modeClass = "";
+    if (c.activated && c.engaged) {
+      label = c.hauling ? "RATCHETING" : "ACTIVE";
+      modeClass = "active";
+    } else if (c.playerInRange) {
+      label = "IN RANGE [E]";
+      modeClass = "in-range";
+    } else if (state.mode === "standby") {
+      label = "OUT OF RANGE";
+    }
+
+    const hudKey = `${label}|${modeClass}`;
+    if (c.lastHudKey === hudKey) return;
+    c.lastHudKey = hudKey;
+
+    dom.capstenStatus.textContent = label;
+    dom.capstenHudBadge.classList.remove("in-range", "active");
+    if (modeClass) {
+      dom.capstenHudBadge.classList.add(modeClass);
+    }
+
+    if (dom.chamberStatus) {
+      dom.chamberStatus.textContent = c.activated ? "ACTIVE" : "STANDBY";
+    }
+  }
+
   function updateCapstenEngagement(dt) {
     const c = state.capsten;
+    const ch = state.chain;
     if (!c) return;
 
     const p = state.player;
@@ -678,30 +907,63 @@
       c.playerInRange = false;
     }
 
-    const wantEngage = c.playerInRange && state.keys.capsten;
-    c.engaged = wantEngage;
-
-    if (wantEngage) {
-      c.power = Math.min(1, c.power + dt * 3.4);
-    } else {
-      c.power = Math.max(0, c.power - dt * 2.2);
+    // Release automatically if player leaves valid interaction range (small hysteresis prevents edge flicker)
+    const releaseRadius = c.interactionRadius + 24;
+    if (state.mode !== "standby" || c.distanceToPlayer > releaseRadius) {
+      c.activated = false;
     }
 
-    // Smooth angular velocity ramping for mechanical inertia feel
-    const idleSpeed =
-      state.mode === "standby"
-        ? CONFIG.capsten.baseRotationSpeed + (c.playerInRange ? 0.35 : 0)
-        : 0.32;
-    const targetSpeed = idleSpeed + c.power * CONFIG.capsten.engagedRotationSpeed;
-    c.rotationSpeed += (targetSpeed - c.rotationSpeed) * Math.min(1, dt * 6);
+    // E activates only when player is strictly inside the valid interaction range
+    if (state.keys.activateQueued) {
+      if (state.mode === "standby" && c.playerInRange) {
+        c.activated = true;
+      }
+      state.keys.activateQueued = false;
+    }
 
-    c.angle += c.rotationSpeed * dt;
-    c.drumAngle -= c.rotationSpeed * 1.45 * dt; // counter-rotating inner filament drum
+    // H explicitly releases the Capsten from active state
+    if (state.keys.releaseQueued) {
+      c.activated = false;
+      state.keys.releaseQueued = false;
+    }
+
+    // Active when latched via E (player moves freely on bridge), or when holding F in range
+    const manualPull = c.playerInRange && state.keys.capsten;
+    c.hauling = (c.activated && state.keys.capsten) || manualPull;
+    c.engaged = c.activated || manualPull;
+
+    if (c.engaged) {
+      c.power = Math.min(1, c.power + dt * 3.4);
+      // Ratchet drives continuously at normal pace when activated (E), faster when holding F
+      const rateScale = c.hauling ? 1.15 : 0.72;
+      c.ratchetPhase += dt * CONFIG.capsten.ratchetClickRate * rateScale;
+      if (c.ratchetPhase >= 1) {
+        c.ratchetPhase -= 1;
+        if (ch) triggerRatchetClick(c, ch);
+      }
+    } else {
+      c.power = Math.max(0, c.power - dt * 2.2);
+      c.ratchetPhase = Math.max(0, c.ratchetPhase - dt * 2.5);
+      // Gentle idle ambient wheel drift only when not locked after hauling
+      if (c.lockTimer <= 0 && (!ch || Math.abs(ch.targetLength - ch.length) < 0.8)) {
+        const idleSpin =
+          state.mode === "standby"
+            ? CONFIG.capsten.baseRotationSpeed * (c.playerInRange ? 0.55 : 0.35)
+            : 0.25;
+        c.angle += idleSpin * dt;
+        c.drumAngle -= idleSpin * 1.2 * dt;
+      }
+    }
+
+    // Decay visual pawl kick & click pulse cleanly
+    c.pawlKick = Math.max(0, c.pawlKick - dt * 6.5);
+    c.clickFlash = Math.max(0, c.clickFlash - dt * 3.8);
     c.pulsePhase += dt * (2.4 + c.power * 5.2);
 
     const warmFactor = state.mode === "loading" ? 0.32 + state.loadProgress * 0.68 : 1;
     const breath = 0.88 + Math.sin(c.pulsePhase) * 0.12;
-    c.glowIntensity = warmFactor * (0.68 + c.power * 0.52 + (c.playerInRange ? 0.12 : 0)) * breath;
+    c.glowIntensity =
+      warmFactor * (0.68 + c.power * 0.52 + c.clickFlash * 0.28 + (c.playerInRange ? 0.12 : 0)) * breath;
 
     // Emit crisp golden tungsten sparks from the spinning drum when engaged
     if (c.power > 0.2) {
@@ -722,6 +984,12 @@
         });
       }
     }
+
+    if (ch) {
+      updateAnchorChain(dt, c);
+    }
+
+    updateCapstenHud(c);
   }
 
   function updatePlayer(dt) {
@@ -1331,10 +1599,14 @@
       ctx.stroke();
     }
 
-    // Diegetic interaction prompt shown when the player enters range
+    // Diegetic interaction prompt shown only when the player is inside range
     if (state.mode === "standby" && inRange) {
       const promptY = -c.outerRadius - 28;
-      const text = engaged ? "CAPSTEN ENGAGED" : "[F] ENGAGE CAPSTEN";
+      const text = c.activated
+        ? "[H] RELEASE  ·  HOLD [F] BOOST"
+        : engaged
+        ? "RATCHET PULL ACTIVE"
+        : "[E] ACTIVATE CAPSTEN";
       ctx.font = '700 11.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
       const padX = 12;
       const tw = ctx.measureText(text).width + padX * 2;
@@ -1536,6 +1808,217 @@
     ctx.beginPath();
     ctx.arc(0, 0, 16, 0, Math.PI * 2);
     ctx.fill();
+
+    // 8. Ratchet click pulse ring
+    if (c.clickFlash > 0.02) {
+      const expand = (1 - c.clickFlash) * 28;
+      ctx.strokeStyle = `rgba(255, 224, 132, ${c.clickFlash * 0.78})`;
+      ctx.lineWidth = 2.5 * c.clickFlash + 0.8;
+      ctx.beginPath();
+      ctx.arc(0, 0, outerR + 6 + expand, 0, Math.PI * 2);
+      ctx.stroke();
+    }
+
+    // 9. Articulated mechanical steel ratchet pawl arm on upper-right tooth rim
+    ctx.save();
+    const pivotX = outerR + 18;
+    const pivotY = -outerR + 6;
+    ctx.translate(pivotX, pivotY);
+    ctx.rotate(-0.68 - c.pawlKick * 0.34);
+
+    ctx.fillStyle = c.clickFlash > 0.2 ? "#e8c47a" : "#4b5f72";
+    ctx.beginPath();
+    ctx.moveTo(0, -6);
+    ctx.lineTo(-42, -3);
+    ctx.lineTo(-48, 3);
+    ctx.lineTo(-34, 6);
+    ctx.lineTo(0, 6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = "#9db3c6";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Brass pivot pin
+    ctx.fillStyle = CONFIG.colors.brassBright;
+    ctx.beginPath();
+    ctx.arc(0, 0, 5.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawAnchorChain(ctx) {
+    const ch = state.chain;
+    if (!ch) return;
+
+    const fairleadY = 362;
+    const ax = ch.anchorX;
+    const ay = ch.anchorY;
+    const ex = ch.endX;
+    const ey = ch.endY;
+    const dx = ex - ax;
+    const dy = ey - fairleadY;
+    const freeLen = Math.hypot(dx, dy);
+    const angle = Math.atan2(dx, Math.max(1, dy));
+
+    // Upper vertical span from Capsten drum through the bridge deck fairlead
+    const upperCount = Math.max(1, Math.ceil((fairleadY - ay) / ch.linkPitch));
+    for (let i = 0; i < upperCount; i++) {
+      const ly = ay + i * ch.linkPitch;
+      drawChainLink(ctx, ax, ly, 0, i % 2 === 0, ch.tension, i === 0);
+    }
+
+    // Lower swinging span from fairlead bottom down to mooring shackle
+    if (freeLen > 2) {
+      const lowerCount = Math.max(1, Math.floor(freeLen / ch.linkPitch));
+      for (let i = 0; i <= lowerCount; i++) {
+        const t = lowerCount > 0 ? i / lowerCount : 0;
+        const lx = ax + dx * t;
+        const ly = fairleadY + dy * t;
+        // Subtle tension heat tint climbs near top links when hauling under strain
+        const heatFactor = Math.max(0, ch.tension * (1 - t * 0.72));
+        drawChainLink(ctx, lx, ly, -angle, (upperCount + i) % 2 === 0, heatFactor, false);
+      }
+    }
+
+    // Heavy industrial barge-ready mooring shackle / anchor hook at chain end
+    ctx.save();
+    ctx.translate(ex, ey);
+    ctx.rotate(-angle);
+
+    // Subtle coupling beacon ring for future barge attachment
+    ctx.strokeStyle = ch.attachedBarge
+      ? "rgba(82, 220, 242, 0.85)"
+      : ch.tension > 0.35
+      ? `rgba(255, 198, 86, ${0.35 + ch.tension * 0.45})`
+      : "rgba(82, 220, 242, 0.25)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.arc(0, 14, 15, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Forged steel shackle collar
+    ctx.fillStyle = "#2b3947";
+    roundRectPath(ctx, -9, -4, 18, 12, 4);
+    ctx.fill();
+    ctx.strokeStyle = "#8aa0b5";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+
+    // Heavy curved brass-tipped mooring hook
+    ctx.strokeStyle = ch.tension > 0.5 ? "#e8c47a" : "#b38945";
+    ctx.lineWidth = 5;
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    ctx.arc(0, 14, 9, Math.PI * 1.15, Math.PI * 0.18, true);
+    ctx.stroke();
+
+    // Lock pin bolt
+    ctx.fillStyle = "#ffbe48";
+    ctx.beginPath();
+    ctx.arc(0, 2, 2.8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawChainLink(ctx, x, y, angle, isFront, tensionGlow) {
+    const pitch = state.chain.linkPitch;
+    const lw = state.chain.linkWidth;
+    const lh = state.chain.linkLength;
+
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(angle);
+
+    if (isFront) {
+      // Subtle warm glow under high mechanical haul tension
+      if (tensionGlow > 0.2) {
+        ctx.strokeStyle = `rgba(255, 178, 56, ${tensionGlow * 0.34})`;
+        ctx.lineWidth = 6.5;
+        roundRectPath(ctx, -lw * 0.5, -lh * 0.5 + pitch * 0.15, lw, lh, lw * 0.48);
+        ctx.stroke();
+      }
+      // Hollow forged iron front-facing oval link
+      ctx.strokeStyle = "#161f28";
+      ctx.lineWidth = 4.2;
+      roundRectPath(ctx, -lw * 0.5, -lh * 0.5 + pitch * 0.15, lw, lh, lw * 0.48);
+      ctx.stroke();
+
+      ctx.strokeStyle = tensionGlow > 0.45 ? "#e8c47a" : "#7c91a6";
+      ctx.lineWidth = 2.0;
+      roundRectPath(ctx, -lw * 0.5, -lh * 0.5 + pitch * 0.15, lw, lh, lw * 0.48);
+      ctx.stroke();
+    } else {
+      // Edge-on solid profile bar connecting adjacent front links
+      ctx.fillStyle = "#1b2631";
+      roundRectPath(ctx, -2.6, -lh * 0.46 + pitch * 0.15, 5.2, lh * 0.92, 2);
+      ctx.fill();
+      ctx.fillStyle = tensionGlow > 0.45 ? "#d8af60" : "#62778b";
+      ctx.fillRect(-1.2, -lh * 0.38 + pitch * 0.15, 2.2, lh * 0.76);
+    }
+
+    ctx.restore();
+  }
+
+  function drawChainFairlead(ctx) {
+    const ch = state.chain;
+    if (!ch) return;
+    const x = ch.anchorX;
+
+    ctx.save();
+    // Machined brass guide collar bolted to the Capsten Bridge slot
+    ctx.fillStyle = "#2b3947";
+    roundRectPath(ctx, x - 20, 333, 40, 8, 3);
+    ctx.fill();
+    ctx.fillStyle = CONFIG.colors.brassMid;
+    roundRectPath(ctx, x - 18, 358, 36, 9, 3);
+    ctx.fill();
+    ctx.strokeStyle = "#f0d08a";
+    ctx.lineWidth = 1.2;
+    ctx.stroke();
+
+    // Compact diegetic chain tension meter mounted beside the fairlead (clear of chain & pillar)
+    const barW = 72;
+    const barH = 7;
+    const bx = x + 23;
+    const by = 374;
+
+    if (state.mode === "standby") {
+      ctx.fillStyle = "rgba(8, 13, 18, 0.84)";
+      roundRectPath(ctx, bx - 6, by - 5, barW + 12, barH + 22, 6);
+      ctx.fill();
+      ctx.strokeStyle = ch.isHauling
+        ? "rgba(255, 206, 98, 0.7)"
+        : "rgba(82, 220, 242, 0.28)";
+      ctx.lineWidth = 1;
+      ctx.stroke();
+
+      // Tension fill bar
+      ctx.fillStyle = "#18232d";
+      roundRectPath(ctx, bx, by, barW, barH, 4);
+      ctx.fill();
+      const fillW = Math.max(0, Math.min(barW, barW * ch.tension));
+      if (fillW > 1) {
+        const tg = ctx.createLinearGradient(bx, 0, bx + barW, 0);
+        tg.addColorStop(0, "#52dcf2");
+        tg.addColorStop(0.55, "#ffbe48");
+        tg.addColorStop(1, "#ff6838");
+        ctx.fillStyle = tg;
+        roundRectPath(ctx, bx, by, fillW, barH, 4);
+        ctx.fill();
+      }
+
+      // Crisp length & tension numeric readout
+      ctx.font = '700 8.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = ch.isHauling ? "#ffe8a3" : "#9db8c9";
+      const pct = Math.round(ch.tension * 100);
+      ctx.fillText(`L:${Math.round(ch.length)} T:${pct}%`, bx + barW * 0.5, by + barH + 10);
+    }
 
     ctx.restore();
   }
@@ -2087,20 +2570,23 @@
         : "AIRBORNE";
     const capstenText = !state.capsten
       ? "STANDBY"
+      : state.capsten.activated
+      ? "ACTIVE [H] RELEASE"
       : state.capsten.engaged
-      ? "ENGAGED"
+      ? "RATCHET PULL"
       : state.capsten.playerInRange
-      ? "IN RANGE"
+      ? "[E] ACTIVATE"
       : "OUT OF RANGE";
+    const chainText = state.chain ? `CHAIN ${Math.round(state.chain.length)}m` : "";
     ctx.save();
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.font = '600 12px ui-monospace, "Cascadia Mono", Consolas, monospace';
+    ctx.font = '600 11.5px ui-monospace, "Cascadia Mono", Consolas, monospace';
     ctx.fillStyle = state.capsten && state.capsten.engaged
       ? "rgba(255, 224, 132, 0.95)"
       : "rgba(230, 195, 122, 0.82)";
     ctx.fillText(
-      `MOVE: A/D ←/→  |  JUMP: SPACE/↑  |  CAPSTEN: F (${capstenText})  |  SURFACE: ${surfaceText}  |  ${statusText}`,
+      `MOVE: A/D ←/→  |  JUMP: SPACE/↑  |  CAPSTEN: E / H / F (${capstenText})  |  ${chainText}  |  ${surfaceText}`,
       cx,
       cy
     );
@@ -2134,10 +2620,12 @@
       drawPressureGauge(ctx, gauge);
     }
     drawVacuumTubes(ctx);
+    drawAnchorChain(ctx);
     drawCapstanUnit(ctx);
     drawHangingLamps(ctx);
     drawSteamPlumes(ctx);
     drawPlatforms(ctx);
+    drawChainFairlead(ctx);
     drawCapstenLink(ctx);
     drawPlayerDust(ctx);
     drawPlayer(ctx);
@@ -2201,6 +2689,8 @@
     state.keys.jumpHeld = false;
     state.keys.jumpQueued = false;
     state.keys.capsten = false;
+    state.keys.activateQueued = false;
+    state.keys.releaseQueued = false;
   }
 
   function setMovementKey(event, isDown) {
@@ -2230,6 +2720,14 @@
         state.keys.jumpHeld = true;
       } else {
         state.keys.jumpHeld = false;
+      }
+    } else if (code === "KeyE" || key === "e") {
+      if (isDown && !event.repeat) {
+        state.keys.activateQueued = true;
+      }
+    } else if (code === "KeyH" || key === "h") {
+      if (isDown && !event.repeat) {
+        state.keys.releaseQueued = true;
       }
     } else if (code === "KeyF" || key === "f") {
       state.keys.capsten = isDown;
@@ -2307,6 +2805,13 @@
     render();
     startGameLoop();
   }
+
+  // Public integration hooks ready for future barge coupling
+  window.TungstenGlowCapsten = {
+    attachBargeToChain,
+    detachBargeFromChain,
+    getChainAnchorPoint,
+  };
 
   if (document.readyState === "loading") {
     document.addEventListener("DOMContentLoaded", initGame);

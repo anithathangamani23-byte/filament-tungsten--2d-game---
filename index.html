@@ -1,11 +1,13 @@
 <!DOCTYPE html>
 <html lang="en">
+
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Tungsten Glow Capsten</title>
   <link rel="stylesheet" href="style.css" />
 </head>
+
 <body>
   <div class="lab-shell">
     <!-- Main responsive HTML5 Canvas -->
@@ -18,6 +20,7 @@
         <span class="hud-title">TUNGSTEN GLOW CAPSTEN</span>
       </div>
       <div class="hud-actions">
+        <span id="capsten-hud-badge" class="hud-status hud-capsten">CAPSTEN: <strong id="capsten-status">STANDBY</strong></span>
         <span class="hud-status">CHAMBER: <strong id="chamber-status">STANDBY</strong></span>
         <button id="btn-back-title" class="lab-btn lab-btn-small" type="button">TITLE</button>
       </div>
@@ -32,7 +35,8 @@
           <span class="title-secondary">Capsten</span>
         </h1>
 
-        <div class="loader-tube" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="loader-bar-wrap">
+        <div class="loader-tube" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"
+          id="loader-bar-wrap">
           <div id="loader-fill" class="loader-fill"></div>
         </div>
 
@@ -69,4 +73,5 @@
 
   <script src="game.js"></script>
 </body>
+
 </html>
